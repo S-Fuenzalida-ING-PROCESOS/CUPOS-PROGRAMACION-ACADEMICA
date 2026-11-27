@@ -1,0 +1,320 @@
+# CUPOS PROGRAMACIÓN ACADÉMICA
+
+Script de Google Apps Script que agiliza el cálculo de cupos para la programación académica
+de la Facultad de Ingeniería y Ciencias Aplicadas (Universidad de los Andes).
+
+A partir del estado de malla de los alumnos, los catálogos de cada plan de estudios (PE), el
+histórico de aprobación y las inscripciones, genera **un archivo por carrera** con una hoja
+por curso a dictar. Cada hoja trae la demanda estimada y el detalle alumno por alumno, para
+que la persona a cargo defina los **CUPOS** a mano. Después, el script reparte esos cupos
+entre las secciones presupuestadas.
+
+Todo el código está en `Codigo.gs`.
+
+---
+
+## Contenido
+
+1. [Qué hace](#qué-hace)
+2. [Instalación](#instalación)
+3. [Proceso de cada período](#proceso-de-cada-período)
+4. [Datos necesarios](#datos-necesarios)
+5. [Hojas de configuración](#hojas-de-configuración)
+6. [Integración con BBDD MAESTRA CENTRALIZADA](#integración-con-bbdd-maestra-centralizada)
+7. [Cómo se calcula cada valor](#cómo-se-calcula-cada-valor)
+8. [Cambio de plan de estudios (PE 2027)](#cambio-de-plan-de-estudios-pe-2027)
+9. [Problemas frecuentes](#problemas-frecuentes)
+
+---
+
+## Qué hace
+
+El script agrega a la planilla un menú **Insumos Manuales**:
+
+| Opción | Qué hace |
+|---|---|
+| Configurar período objetivo | Fija el período a programar (formato `YYYYPP`, p. ej. `202710`). Lo usan todos los pasos. |
+| Configurar catálogos por carrera | Crea o abre `CONFIGURACION CATALOGOS`: qué hoja de catálogo rige a cada carrera. |
+| Configurar elección de especialidad | Crea o abre `ELECCION ESPECIALIDAD`: cuántos alumnos de Plan Común se estima que elegirán cada especialidad. |
+| Configurar homologaciones no equivalentes | Crea o abre `HOMOLOGACIONES NO EQUIVALENTES`: pares de asignaturas que se homologan pero no son el mismo curso. |
+| Revisar equivalencias | Genera `REVISION EQUIVALENCIAS` con los grupos de códigos que conviene revisar a mano. |
+| Generar insumos manuales | Pide una carrera y crea el archivo `CUPOS <período> <carrera>` con una hoja por curso. |
+| 1) Armar planificación de secciones | Lee `PRESUPUESTO` y crea `PROGRAMACION <período>` con una fila por sección. |
+| 2) Completar CUPOS desde archivos generados | Lee el CUPOS escrito a mano en cada archivo `CUPOS <período> <carrera>` y lo reparte entre las secciones de `PROGRAMACION <período>`. |
+
+### Una hoja por curso
+
+Cada curso tiene una sola hoja, aunque haya cambiado de código o de nombre entre planes. Dos
+códigos van a la misma hoja si:
+
+- las hojas de homologación los tratan como **el mismo curso** (descontando lo que se indique en
+  `HOMOLOGACIONES NO EQUIVALENTES`), o
+- tienen exactamente el mismo título.
+
+La hoja lleva el **nombre del curso en el PE vigente de la carrera**: el catálogo que la
+configuración asigna a esa carrera para el período objetivo. Por ejemplo, con ICI en PE 2027,
+`ICI3102`, `ICI3103` (Métodos Estadísticos para la Gestión) e `ICI3104` (Métodos
+Estadísticos) quedan juntos en una hoja llamada **Métodos Estadísticos**. Los requisitos y
+el semestre del curso también salen del PE vigente.
+
+### Contenido de cada hoja de curso
+
+```
+CURSO                    ICI3102 / ICI3103 / ICI3104 - Métodos Estadísticos
+REQUISITOS               (texto de Requisitos del catálogo vigente)
+HABILITADOS              n
+REPRUEBAN                n
+PASAN                    n
+PASAN PRIMER INGRESO     n
+DEBEN Y PUEDEN CAMBIAR…  n   (solo si se usa RA311_ENRIQUECIDO)
+CUPOS                    ← se completa a mano
+INSCRITOS ESPEJO         n
+RUT | CURSO OBJETIVO | ESTADO | (RUT | PRERREQ | ESTADO) x N | ESTADO <prerreq>... | CARRERA | CATALOGO [| PE VIGENTE | CAMBIO A PE NUEVO | VECES REPROBADA]
+```
+
+A la derecha, una tabla **TASAS** muestra las tasas históricas de aprobación y reprobación del
+curso y de cada prerrequisito.
+
+---
+
+## Instalación
+
+1. Abrir la planilla de trabajo en Google Sheets.
+2. **Extensiones → Apps Script**.
+3. Reemplazar el contenido de `Código.gs` por el de `Codigo.gs` de este repositorio y guardar.
+4. Volver a la planilla y recargarla: aparece el menú **Insumos Manuales**.
+5. La primera vez que se use una opción, Google pedirá autorizar el acceso a Sheets y Drive.
+
+Para actualizar el script, se vuelve a pegar `Codigo.gs`. Las hojas de configuración no se
+borran: el script solo las crea si no existen.
+
+---
+
+## Proceso de cada período
+
+1. **Cargar o actualizar los datos** (ver [Datos necesarios](#datos-necesarios)), ya sea como
+   hojas de esta planilla o apuntando a otros archivos con las filas `FUENTE` de `CONFIGURACION`.
+2. **Configurar el período objetivo** (menú → Configurar período objetivo).
+3. **Revisar la configuración de catálogos.** Usar `CONFIGURACION CATALOGOS` o la hoja
+   `PE VIGENTES` de BBDD.
+4. **Completar `ELECCION ESPECIALIDAD`** con el número estimado de alumnos por especialidad
+   (opcional, para PASAN PRIMER INGRESO).
+5. **Revisar equivalencias** (menú → Revisar equivalencias). Si un grupo une asignaturas
+   distintas, agregar el par en `HOMOLOGACIONES NO EQUIVALENTES` y volver a revisar.
+6. **Generar insumos manuales**, una vez por carrera (ING, ICI, IOC, ICE, ICC, ICA, ICQ). Cada
+   corrida crea `CUPOS <período> <carrera>` en la misma carpeta de Drive que la planilla.
+7. **Escribir a mano el valor `CUPOS`** en cada hoja de curso de esos archivos.
+8. **1) Armar planificación de secciones**: crea `PROGRAMACION <período>` desde `PRESUPUESTO`.
+9. **2) Completar CUPOS desde archivos generados**: reparte el CUPOS de cada curso en partes
+   iguales entre sus secciones (el resto va a las primeras; 91 en 3 secciones → 31, 30, 30).
+
+> **Volver a generar un archivo de insumos crea un archivo nuevo** con el mismo nombre. El paso
+> 9 usa el más reciente, así que los CUPOS escritos a mano en el anterior no se trasladan solos.
+
+---
+
+## Datos necesarios
+
+Salvo que se indique otra cosa, cada hoja debe tener los **encabezados en la fila 1**. Las
+columnas se buscan por nombre (sin importar su posición), y algunas aceptan alias.
+
+### Para generar insumos manuales
+
+| Hoja | Columnas | Notas |
+|---|---|---|
+| `CUMPLIMIENTO MALLA` | `RUT`, `CARRERA`, `CATALOGO` (o `PERIODO CATALOGO`), `REGLA`, `DESCRIPCION REGLA`, `MATERIA`, `CURSO`, `NOTA`. Opcional: `PROGRAMA` | Una fila por regla de la malla de cada alumno. `CARRERA` es `ING` (Plan Común) o `ING` + letra de la especialidad (`INGI`=ICI, `INGO`=IOC, `INGE`=ICE, `INGC`=ICC, `INGA`=ICA, `INGQ`=ICQ). **Puede reemplazarse por `RA311_ENRIQUECIDO` de BBDD** (recomendado). |
+| `HISTORICO REPROBADOS` | `CODIGO`, y columnas `APROBADOS <período>` / `REPROBADOS <período>` (p. ej. `APROBADOS 202620`). Opcionales: `CODIGO PE OLD`, `Código Homologado PE2022`, `Curso Homologado 2016` | Para las tasas. Se usan los dos períodos más recientes anteriores al objetivo con datos; si el curso se dicta ambos semestres, los dos últimos del semestre espejo. |
+| `RAMOS INSCRITOS POR PERIODO` | `RUT`, `MATERIA`, `CURSO` (o `ASIGNATURA` con el código) | Inscripciones del período en curso. Se rotulan como `CURSANDO <período anterior al objetivo>`. |
+| `RAMOS INSCRITOS ESPEJO` | `RUT`, `MATERIA`, `CURSO`, `NRC` | Inscripciones del período espejo (objetivo − 1 año, p. ej. 202610 para 202710). |
+| `PRESUPUESTO` | `CODIGO`, `CURSO`, y una columna por período con el **número de secciones** (p. ej. `202710`) | Un curso con 0 o vacío en el período no genera hoja. Un curso con secciones se considera ofertado aunque el catálogo no lo marque. |
+| Hojas de catálogo (p. ej. `CATALOGO PE2026`, `CATALOGO PE2027`, `CATALOGO OLD`) | `CODIGO` (o `MATERIA` + `CURSO`), `TITULO`, `Requisitos`, `Secciones Sem 10`, `Secciones Sem 20`, una columna por especialidad (`ICI`, `IOC`, …) y `Plan Común` con el semestre | Sus nombres se definen en `CONFIGURACION CATALOGOS` o `PE VIGENTES`. También se acepta el formato de los catálogos de BBDD (encabezados en las primeras 15 filas y código partido en `MATERIA` + `CURSO`). Las casillas de secciones se marcan con `✔`, `X`, `SI` o `1`. |
+| Hojas de homologación por carrera: `ICI`, `IOC`, `ICE`, `ICC`, `ICA`, `ICQ` | Fila 1: plan de cada bloque (`PE 2027`, `PE 2026`, …). Fila 2: encabezados. Desde la fila 3: códigos en las columnas A, C, E… y el nombre de la asignatura a la derecha de cada código | Varios códigos en una celda se separan con `/`. Son las mismas hojas que usa BBDD (`HOMOLOGACIONES_PE`). Opcionales, pero sin ellas no hay equivalencias entre planes. |
+
+### Sintaxis de la columna `Requisitos`
+
+- `,` o `;` separan exigencias que deben cumplirse **todas**: `Optimización, Fundamentos de Economía`.
+- ` o ` separa alternativas, de las que basta **una**: `Probabilidades y Estadística o Estadística Aplicada`.
+- Paréntesis agrupan cursos que se exigen **juntos** dentro de una alternativa: `(Estadística Aplicada, Señales y Sistemas) o …`.
+- `(p)` marca un requisito **concurrente**: se cumple aprobándolo o estando habilitado para inscribirlo, p. ej. `Introducción a la Mecánica, Cálculo I (p)`.
+
+Los requisitos se escriben con el **título** del curso, tal como aparece en algún catálogo cargado.
+
+### Para la planificación de secciones (pasos 8 y 9)
+
+| Hoja | Columnas |
+|---|---|
+| `PRESUPUESTO` | Igual que arriba. |
+| `CONSOLIDADO NRC` | `PERIODO`, `MATERIA`, `CURSO`, `SECC.`, `NRC`, `LISTA CRUZADA` |
+| `RAMOS INSCRITOS ESPEJO` | `RUT`, `NRC` (conteo oficial de inscritos por sección del período espejo) |
+| `HISTORICO REPROBADOS` y catálogos | Igual que arriba (para reconocer códigos de otros planes). |
+
+El paso 9 busca en Drive los archivos `CUPOS <período> <carrera>`. La carrera se deduce del
+prefijo del código (`ICI3104` → `ICI`).
+
+---
+
+## Hojas de configuración
+
+Todas se crean solas, con valores por defecto, la primera vez que se necesitan.
+
+### `CONFIGURACION`
+
+| PARÁMETRO | VALOR | Uso |
+|---|---|---|
+| `PERIODO OBJETIVO` | `202710` | Período a programar. |
+| `FUENTE <hoja>` | ID o URL de un archivo de Drive | Lee esa hoja desde otro archivo (ver [Integración con BBDD](#integración-con-bbdd-maestra-centralizada)). La tercera columna puede indicar el nombre de la hoja en ese archivo. |
+
+### `CONFIGURACION CATALOGOS`
+
+Indica qué hoja de catálogo rige a cada carrera según el período de catálogo:
+
+| CARRERA | CATALOGO DESDE | CATALOGO HASTA | HOJA CATALOGO |
+|---|---|---|---|
+| ICI | 202710 | | CATALOGO PE2027 |
+| IOC | 202710 | | CATALOGO PE2027 |
+| TODAS | 202610 | | CATALOGO PE2026 |
+| TODAS | | 202609 | CATALOGO OLD |
+
+- Las filas se evalúan de arriba hacia abajo y gana la **primera** que calce. Las reglas de una
+  carrera puntual van antes de las filas `TODAS`.
+- `CATALOGO HASTA` vacío significa "sin límite".
+- El **PE vigente** de una carrera es el que esta tabla le asigna para el **período objetivo**.
+  De ahí salen los nombres de las hojas, los requisitos y los semestres.
+- **Si esta hoja no existe pero sí `PE VIGENTES`** (la de BBDD), se usa `PE VIGENTES`.
+
+### `ELECCION ESPECIALIDAD`
+
+`CARRERA` | `N ESTIMADO`: alumnos de Plan Común que se estima elegirán cada especialidad.
+Se usa para **PASAN PRIMER INGRESO**. Si está vacía, ese valor queda en 0.
+
+### `HOMOLOGACIONES NO EQUIVALENTES`
+
+`CODIGOS A` | `CODIGOS B` | `DESCRIPCION`: asignaturas que se homologan entre sí pero **no son
+el mismo curso**. Ningún código de A se trata como equivalente a uno de B (varios códigos por
+celda, separados con `/`). Viene sembrada con:
+
+| CODIGOS A | CODIGOS B | Caso |
+|---|---|---|
+| ING1100/ING1101 | ING1107/ING1108 | Álgebra e Introducción al Cálculo ≠ Introducción al Cálculo / Introducción al Álgebra y Geometría |
+| ING2201 | ING2206 | Probabilidades y Estadística ≠ Estadística Aplicada |
+| ING1204 | ING2106 | Biología de los Microorganismos ≠ Teoría de Probabilidades |
+
+Esto solo afecta cómo CUPOS agrupa cursos, tasas e inscritos. Que un alumno del plan antiguo
+cumpla la exigencia nueva gracias a la homologación sigue viniendo del estado de malla.
+
+### `REVISION EQUIVALENCIAS` (reporte)
+
+Lista los grupos de códigos que el script trata como un mismo curso y que conviene revisar:
+
+- **CONFLICTO**: dos códigos declarados no equivalentes siguen unidos a través de un tercero.
+  Hay que excluir también ese código puente.
+- **NOMBRES DISTINTOS**: los códigos del grupo tienen nombres de asignatura distintos.
+- **CODIGO CON VARIOS NOMBRES**: un código aparece con más de un nombre en las hojas de
+  homologación; suele ser un error de datos.
+- **GRUPO GRANDE**: 4 o más códigos.
+
+---
+
+## Integración con BBDD MAESTRA CENTRALIZADA
+
+[BBDD MAESTRA CENTRALIZADA](https://github.com/S-Fuenzalida-ING-PROCESOS/BBDD-MAESTRA-CENTRALIZADA)
+genera `RA311_ENRIQUECIDO`: el cumplimiento de malla (RA311) con el estado de cada regla ya
+resuelto. CUPOS puede leerlo directamente, junto con los catálogos y las homologaciones de BBDD,
+sin copiar hojas a mano.
+
+### Configuración
+
+En la hoja `CONFIGURACION` de CUPOS:
+
+| PARÁMETRO | VALOR | (3ª columna) |
+|---|---|---|
+| `FUENTE CUMPLIMIENTO MALLA` | ID o URL del archivo donde está `RA311_ENRIQUECIDO` | `RA311_ENRIQUECIDO` |
+| `FUENTE HOMOLOGACIONES` | ID o URL del archivo `HOMOLOGACIONES_PE` | |
+| `FUENTE CATALOGOS` | ID o URL del archivo `CATALOGOS_ACTIVOS` | |
+
+- `FUENTE HOMOLOGACIONES` aplica a las hojas `ICI`, `IOC`, `ICE`, `ICC`, `ICA` e `ICQ`.
+- `FUENTE CATALOGOS` aplica a todas las hojas cuyo nombre empieza con `CATALOGO` y a `PE VIGENTES`.
+- También se puede redirigir cualquier hoja puntual con `FUENTE <nombre de hoja>`, por ejemplo
+  `FUENTE HISTORICO REPROBADOS`. Una fila puntual tiene prioridad sobre la de su grupo.
+- CUPOS solo **lee** esos archivos. Todo lo que escribe queda en su propia planilla o en los
+  archivos `CUPOS <período> <carrera>`.
+
+Con eso, si CUPOS no tiene su propia `CONFIGURACION CATALOGOS`, usa la hoja `PE VIGENTES` de BBDD.
+Así ambos proyectos comparten una sola definición de qué plan rige a cada carrera. Los códigos
+Banner de `PE VIGENTES` (`INGI`, `INGO`, …) se traducen a `ICI`, `IOC`, etc.
+
+### Qué aporta
+
+| Columna de `RA311_ENRIQUECIDO` | Uso en CUPOS |
+|---|---|
+| `ESTADO ASIGNATURA` | Reemplaza el criterio "nota ≥ 4 → APROBADO, si no DEBE". BBDD asigna cada inscripción del período a una sola regla (incluidas Herramientas Interdisciplinares y Concentraciones Tecnológicas) y reconoce convalidaciones sin nota. Así HABILITADOS y PASAN parten de un estado correcto por regla. |
+| `CURSO INSCRITO PERIODO ACTUAL` | Si una regla está CURSANDO con un curso equivalente, ese código cuenta como inscrito en el curso (p. ej. para REPRUEBAN). |
+| `PE VIGENTE`, `CAMBIO A PE NUEVO` | Columnas adicionales por alumno en cada hoja de curso, y el resumen **DEBEN Y PUEDEN CAMBIAR A PE NUEVO**. |
+| `VECES REPROBADA` | Columna adicional por alumno: cuántas veces reprobó el curso objetivo. |
+
+Si `CUMPLIMIENTO MALLA` no trae estas columnas, el script funciona como siempre y no agrega
+columnas.
+
+---
+
+## Cómo se calcula cada valor
+
+Definiciones comunes:
+
+- La **población** de un curso son los alumnos cuyo estado de malla tiene una **REGLA** con
+  alguno de los códigos del curso. El código realmente cursado no basta: un alumno que tomó
+  el curso como electivo no es parte de la población.
+- Una **exigencia** es cada parte de `Requisitos` separada por coma. Se cumple aprobando
+  alguna de sus alternativas.
+- Una exigencia es **directa** si su prerrequisito está exactamente un semestre antes que el
+  curso, según el catálogo vigente.
+
+| Valor | Cálculo |
+|---|---|
+| **HABILITADOS** | Alumnos que DEBEN el curso y ya cumplen todas sus exigencias. Una exigencia `(p)` se cumple también estando habilitado para el prerrequisito. |
+| **REPRUEBAN** | Inscritos hoy en el curso × tasa histórica de reprobación del curso. |
+| **PASAN** | Alumnos que DEBEN el curso y están cursando hoy alguna exigencia directa, ponderados por la tasa histórica de aprobación de lo que les falta. Los alumnos se agrupan según qué exigencias tienen aprobadas o en curso, asumiendo independencia entre exigencias. Las exigencias `(p)` se consideran como condición adicional. |
+| **PASAN PRIMER INGRESO** | Lo mismo, para alumnos aún en Plan Común (carrera `ING`) que cursan un prerrequisito común, ponderado por la fracción de `ELECCION ESPECIALIDAD` que se estima elegirá esta especialidad. |
+| **DEBEN Y PUEDEN CAMBIAR A PE NUEVO** | (Solo con BBDD.) Alumnos que DEBEN el curso, están en un plan anterior y pueden cambiarse al PE nuevo (`SÍ`) o podrán si aprueban lo que cursan (`CONDICIONAL`). Es informativo: no altera los demás valores. |
+| **INSCRITOS ESPEJO** | Alumnos inscritos en el curso en el período espejo. |
+| **CUPOS** | Lo define la persona a cargo, a partir de los valores anteriores. |
+
+Las tasas históricas combinan todos los códigos equivalentes del curso, así que un curso nuevo
+hereda la historia de su código anterior.
+
+---
+
+## Cambio de plan de estudios (PE 2027)
+
+Para incorporar un PE nuevo (p. ej. PE 2027 para ICI e IOC):
+
+1. Cargar la hoja de catálogo nueva (`CATALOGO PE2027`), o apuntar a ella con `FUENTE CATALOGOS`.
+2. Agregar las reglas en `CONFIGURACION CATALOGOS`, sobre las filas `TODAS`, o en `PE VIGENTES`
+   de BBDD. Por ejemplo: `ICI | 202710 | | CATALOGO PE2027`.
+3. Actualizar las hojas de homologación `ICI` e `IOC` con la columna `PE 2027`.
+4. Correr **Revisar equivalencias** y agregar las exclusiones que hagan falta.
+5. Generar los insumos.
+
+Algunos puntos a considerar:
+
+- **La población depende del estado de malla.** Un alumno que se cambió de plan aparece en el
+  curso nuevo solo cuando su RA311 / CUMPLIMIENTO MALLA ya refleja las reglas del plan nuevo.
+  Hasta entonces se cuenta bajo los códigos antiguos, que de todos modos caen en la misma hoja
+  si son equivalentes.
+- **Requisitos y semestre salen del PE vigente de la carrera.** Si un curso tiene distinto
+  número de exigencias en cada plan, no se fusionan las versiones de `Requisitos`.
+
+---
+
+## Problemas frecuentes
+
+| Síntoma | Causa probable |
+|---|---|
+| `No se encontró la hoja "…"` | Falta la hoja, o su nombre no coincide. Si se usa `FUENTE`, revisar el ID y el nombre de hoja en la 3ª columna. |
+| `No se pudo abrir el archivo configurado…` | El ID es incorrecto o la cuenta no tiene acceso a ese archivo. |
+| Un curso aparece en dos hojas | Sus códigos no están vinculados en las hojas de homologación y tienen títulos distintos. Agregar la fila de homologación. |
+| Dos cursos distintos quedan en una misma hoja | Una homologación entre asignaturas distintas. Agregarla en `HOMOLOGACIONES NO EQUIVALENTES` y revisar con **Revisar equivalencias**. |
+| Tasas en 0 | El curso no tiene historia en `HISTORICO REPROBADOS`, ni por su código ni por un código equivalente. |
+| Un curso no genera hoja | No está ofertado en el semestre (casillas `Secciones Sem 10/20`), tiene 0 secciones en `PRESUPUESTO`, o su código no empieza con la carrera elegida. |
+| "Cursos sin su propia hoja dentro del archivo externo" (paso 9) | El título de `PROGRAMACION` no coincide con ninguna hoja y ningún código de la fila `CURSO` coincide. Revisar que el archivo `CUPOS <período> <carrera>` sea el más reciente. |
+| Columnas `PE VIGENTE` / `CAMBIO A PE NUEVO` no aparecen | La fuente de `CUMPLIMIENTO MALLA` no es `RA311_ENRIQUECIDO` (no tiene la columna `ESTADO ASIGNATURA`). |

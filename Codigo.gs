@@ -21,7 +21,7 @@ const MANUAL_CONFIG = {
   VALID_MAJORS: ['ING', 'ICA', 'ICC', 'ICQ', 'IOC', 'ICI', 'ICE'],
   HEADER_ALIASES: {
     CODIGO: ['CODIGO', 'Código', 'CODIGO 2026', 'Código 2026'],
-    TITULO: ['TITULO', 'Título', 'Curso', 'Asignatura'],
+    TITULO: ['TITULO', 'Título', 'Curso', 'Asignatura', 'ASIGNATURA', 'NOMBRE ASIGNATURA'],
     REQUISITOS: ['Requisitos'],
     SECCIONES_10: ['Secciones Sem 10'],
     SECCIONES_20: ['Secciones Sem 20'],
@@ -32,6 +32,12 @@ const MANUAL_CONFIG = {
     MENCION: ['MENCION', 'MENCIÓN'],
     NOTA: ['NOTA'],
     ESTADO: ['ESTADO', 'ESTADO CURSO', 'ESTADO_CURSO'],
+    // Columnas que agrega BBDD MAESTRA CENTRALIZADA en RA311_ENRIQUECIDO (opcionales):
+    ESTADO_ASIGNATURA: ['ESTADO ASIGNATURA'],
+    CURSO_INSCRITO: ['CURSO INSCRITO PERIODO ACTUAL'],
+    VECES_REPROBADA: ['VECES REPROBADA'],
+    PE_VIGENTE: ['PE VIGENTE'],
+    CAMBIO_PE: ['CAMBIO A PE NUEVO'],
     REGLA: ['REGLA'],
     DESCRIPCION_REGLA: ['DESCRIPCION REGLA', 'DESCRIPCIÓN REGLA'],
     MATERIA: ['MATERIA'],
@@ -167,6 +173,95 @@ function getOrPromptTargetPeriod_(ss, ui, promptTitle, promptMessage) {
   }
   writeConfiguredTargetPeriod_(ss, period);
   return period;
+}
+
+/******************************************************
+ * FUENTES EN OTROS ARCHIVOS (filas "FUENTE ..." de la hoja CONFIGURACION)
+ *
+ * Por defecto cada hoja de datos (CUMPLIMIENTO MALLA, HISTORICO REPROBADOS, catálogos, hojas
+ * de homologación, ...) se lee del mismo archivo donde corre el script. Para no mantener
+ * copias pegadas a mano, cualquiera de ellas puede leerse directamente desde otro archivo de
+ * Drive —por ejemplo, el de BBDD MAESTRA CENTRALIZADA— agregando filas a CONFIGURACION:
+ *
+ *   PARÁMETRO                    | VALOR (ID o URL del archivo) | HOJA EN ESE ARCHIVO (opcional)
+ *   FUENTE CUMPLIMIENTO MALLA    | 1AbC...                       | RA311_ENRIQUECIDO
+ *   FUENTE HOMOLOGACIONES        | 1XyZ...                       |
+ *   FUENTE CATALOGOS             | 1Def...                       |
+ *
+ * "FUENTE <nombre de hoja>" redirige esa hoja puntual. Además hay dos grupos:
+ *   - FUENTE HOMOLOGACIONES: todas las hojas de homologación por carrera (ICI, IOC, ...).
+ *   - FUENTE CATALOGOS: todas las hojas cuyo nombre empieza con "CATALOGO" y PE VIGENTES.
+ * Si la tercera columna está vacía, se busca una hoja con el mismo nombre en el otro archivo.
+ * Una fila de hoja puntual tiene prioridad sobre la de su grupo. Las hojas que el script
+ * escribe (PROGRAMACION, hojas de configuración, reportes) siempre quedan en este archivo.
+ ******************************************************/
+const SOURCE_CONFIG = {
+  PREFIX: 'FUENTE ',
+  GROUP_HOMOLOGACIONES: 'HOMOLOGACIONES',
+  GROUP_CATALOGOS: 'CATALOGOS'
+};
+
+// Caché por ejecución: especificaciones leídas de CONFIGURACION y archivos ya abiertos.
+let SOURCE_SPECS_CACHE_ = null;
+const SOURCE_SPREADSHEET_CACHE_ = {};
+
+function extractDriveFileId_(value) {
+  const s = String(value || '').trim();
+  const m = s.match(/\/d\/([a-zA-Z0-9_-]{20,})/) || s.match(/^([a-zA-Z0-9_-]{20,})$/);
+  return m ? m[1] : '';
+}
+
+// { 'CUMPLIMIENTO MALLA': {fileId, sheetName}, 'HOMOLOGACIONES': {...}, ... } (claves normalizadas)
+function readSourceSpecs_(ss) {
+  if (SOURCE_SPECS_CACHE_) return SOURCE_SPECS_CACHE_;
+  const specs = {};
+  const sh = ss.getSheetByName(SHARED_CONFIG.SHEET_CONFIGURACION);
+  if (sh) {
+    sh.getDataRange().getValues().forEach(row => {
+      const label = normalizeManualTitleKey_(row[0]);
+      if (label.indexOf(SOURCE_CONFIG.PREFIX) !== 0) return;
+      const key = label.slice(SOURCE_CONFIG.PREFIX.length).trim();
+      const fileId = extractDriveFileId_(row[1]);
+      if (!key || !fileId) return;
+      specs[key] = { fileId, sheetName: String(row[2] || '').trim() };
+    });
+  }
+  SOURCE_SPECS_CACHE_ = specs;
+  return specs;
+}
+
+// Especificación de fuente que aplica a `sheetName` ({fileId, sheetName}), o null si se lee
+// del archivo activo.
+function getSourceSpec_(ss, sheetName) {
+  const specs = readSourceSpecs_(ss);
+  const key = normalizeManualTitleKey_(sheetName);
+  let spec = specs[key];
+  let group = '';
+  if (!spec) {
+    if (MANUAL_CONFIG.EQUIV_SHEETS.map(normalizeManualTitleKey_).indexOf(key) >= 0) group = SOURCE_CONFIG.GROUP_HOMOLOGACIONES;
+    else if (key.indexOf('CATALOGO') === 0 || key === normalizeManualTitleKey_(PE_VIGENTES_CONFIG.SHEET)) group = SOURCE_CONFIG.GROUP_CATALOGOS;
+    if (group) spec = specs[group];
+  }
+  if (!spec) return null;
+  // En una fila de grupo, la tercera columna no aplica (cada hoja conserva su nombre).
+  return { fileId: spec.fileId, sheetName: (!group && spec.sheetName) ? spec.sheetName : String(sheetName) };
+}
+
+// Hoja de datos a leer para `sheetName`: la del archivo configurado en CONFIGURACION (filas
+// FUENTE) o, si no hay, la del archivo activo. null si no existe.
+function getSourceSheet_(ss, sheetName) {
+  const spec = getSourceSpec_(ss, sheetName);
+  if (!spec) return ss.getSheetByName(sheetName);
+  let ext = SOURCE_SPREADSHEET_CACHE_[spec.fileId];
+  if (!ext) {
+    try {
+      ext = SpreadsheetApp.openById(spec.fileId);
+    } catch (e) {
+      throw new Error('No se pudo abrir el archivo configurado para "' + sheetName + '" (' + spec.fileId + '): ' + e.message);
+    }
+    SOURCE_SPREADSHEET_CACHE_[spec.fileId] = ext;
+  }
+  return ext.getSheetByName(spec.sheetName);
 }
 
 // Menú "Configurar período objetivo": permite fijar o cambiar el período de forma
@@ -373,6 +468,13 @@ function configurarCatalogosPorCarreraStandalone() {
 // lista ordenada de reglas { carrera, desde, hasta, hoja }, en el mismo orden de las
 // filas de la hoja (ese orden es la prioridad: gana la primera que calce).
 function buildCatalogConfigRules_(ss) {
+  // Si este archivo no tiene su propia CONFIGURACION CATALOGOS pero sí hay una hoja PE VIGENTES
+  // (la de BBDD MAESTRA CENTRALIZADA, local o vía FUENTE CATALOGOS), se usa esa: así ambos
+  // proyectos comparten una sola definición de qué catálogo rige a cada carrera.
+  if (!ss.getSheetByName(CATALOG_CONFIG.SHEET_CONFIGURACION_CATALOGOS)) {
+    const fromPeVigentes = buildCatalogRulesFromPeVigentes_(ss);
+    if (fromPeVigentes && fromPeVigentes.length) return fromPeVigentes;
+  }
   ensureCatalogConfigSheet_(ss);
   const rows = readSheetObjects_(ss, CATALOG_CONFIG.SHEET_CONFIGURACION_CATALOGOS);
   const rules = [];
@@ -389,6 +491,51 @@ function buildCatalogConfigRules_(ss) {
       hoja
     });
   });
+  return rules;
+}
+
+// Hoja PE VIGENTES de BBDD MAESTRA CENTRALIZADA. Columnas: CARRERA (una o varias, separadas
+// por coma, con códigos Banner INGI/INGO/... o directamente ICI/IOC/...), CATALOGO_DESDE,
+// CATALOGO_HASTA (vacío = sin límite), FAMILIA, ETIQUETA_MENSAJE, HOJA_CATALOGO. Misma regla
+// de prioridad que CONFIGURACION CATALOGOS: gana la primera fila que calce.
+const PE_VIGENTES_CONFIG = {
+  SHEET: 'PE VIGENTES',
+  BANNER_CAREER_TO_MAJOR: { INGI: 'ICI', INGO: 'IOC', INGA: 'ICA', INGE: 'ICE', INGC: 'ICC', INGQ: 'ICQ', ING: 'ING' }
+};
+
+// Reglas { carrera, desde, hasta, hoja } a partir de PE VIGENTES, o null si la hoja no existe
+// o no tiene el formato esperado.
+function buildCatalogRulesFromPeVigentes_(ss) {
+  const sh = getSourceSheet_(ss, PE_VIGENTES_CONFIG.SHEET);
+  if (!sh) return null;
+  const values = sh.getDataRange().getValues();
+  let h = -1;
+  for (let i = 0; i < Math.min(10, values.length); i++) {
+    const row = values[i].map(normalizeManualTitleKey_);
+    if (row.indexOf('HOJA_CATALOGO') >= 0 || row.indexOf('HOJA CATALOGO') >= 0) { h = i; break; }
+  }
+  if (h < 0) return null;
+  const H = values[h].map(normalizeManualTitleKey_);
+  const col = names => names.map(n => H.indexOf(n)).find(j => j >= 0);
+  const iCarrera = col(['CARRERA']);
+  const iDesde = col(['CATALOGO_DESDE', 'CATALOGO DESDE']);
+  const iHasta = col(['CATALOGO_HASTA', 'CATALOGO HASTA']);
+  const iHoja = col(['HOJA_CATALOGO', 'HOJA CATALOGO']);
+  if (iCarrera === undefined || iHoja === undefined) return null;
+
+  const rules = [];
+  for (let r = h + 1; r < values.length; r++) {
+    const hoja = String(values[r][iHoja] || '').trim();
+    const carreras = String(values[r][iCarrera] || '').split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
+    if (!hoja || !carreras.length) continue;
+    const desdeRaw = iDesde === undefined ? '' : values[r][iDesde];
+    const hastaRaw = iHasta === undefined ? '' : values[r][iHasta];
+    const desde = (desdeRaw === '' || desdeRaw === null) ? null : toNumber_(desdeRaw);
+    const hasta = (hastaRaw === '' || hastaRaw === null) ? null : toNumber_(hastaRaw);
+    carreras.forEach(c => {
+      rules.push({ carrera: PE_VIGENTES_CONFIG.BANNER_CAREER_TO_MAJOR[c] || c, desde, hasta, hoja });
+    });
+  }
   return rules;
 }
 
@@ -447,9 +594,41 @@ function resolveCatalogSheetNameWithFallback_(rules, carrera, catalogPeriod) {
 function readRawRowsForCatalogSheets_(ss, sheetNames) {
   const rawRowsBySheet = {};
   (sheetNames || []).forEach(name => {
-    rawRowsBySheet[name] = readSheetObjects_(ss, name).map(r => Object.assign({}, r, { __PLAN_TYPE: name }));
+    rawRowsBySheet[name] = readCatalogSheetObjects_(ss, name).map(r => Object.assign({}, r, { __PLAN_TYPE: name }));
   });
   return rawRowsBySheet;
+}
+
+// Lee una hoja de catálogo tolerando los dos formatos en uso: el de CUPOS (encabezados en la
+// fila 1 y columna CODIGO) y el de los catálogos compartidos con BBDD MAESTRA CENTRALIZADA
+// (encabezados en alguna de las primeras 15 filas y el código partido en MATERIA + CURSO). Si
+// la hoja no trae CODIGO, se arma como MATERIA + CURSO de 4 dígitos (p. ej. ING + 1205).
+function readCatalogSheetObjects_(ss, sheetName) {
+  const sh = getSourceSheet_(ss, sheetName);
+  if (!sh) return readSheetObjects_(ss, sheetName); // mismo error descriptivo de siempre
+  const values = sh.getDataRange().getValues();
+  if (!values.length) return [];
+  const codeAliases = MANUAL_CONFIG.HEADER_ALIASES.CODIGO.map(normalizeManualTitleKey_);
+  let h = 0;
+  for (let i = 0; i < Math.min(15, values.length); i++) {
+    const row = values[i].map(normalizeManualTitleKey_);
+    if (row.some(x => codeAliases.indexOf(x) >= 0) || (row.indexOf('MATERIA') >= 0 && row.indexOf('CURSO') >= 0)) { h = i; break; }
+  }
+  const headers = values[h].map(v => String(v || '').trim());
+  const hasCodeColumn = headers.some(x => MANUAL_CONFIG.HEADER_ALIASES.CODIGO.indexOf(x) >= 0);
+  const iMateria = headers.map(normalizeManualTitleKey_).indexOf('MATERIA');
+  const iCurso = headers.map(normalizeManualTitleKey_).indexOf('CURSO');
+  return values.slice(h + 1).map(row => {
+    const obj = {};
+    headers.forEach((hd, j) => { if (hd && !(hd in obj)) obj[hd] = row[j]; });
+    if (!hasCodeColumn && iMateria >= 0 && iCurso >= 0) {
+      const materia = String(row[iMateria] || '').trim().toUpperCase();
+      let curso = String(row[iCurso] || '').trim();
+      if (/^\d+$/.test(curso)) curso = curso.padStart(4, '0');
+      if (materia && curso) obj['CODIGO'] = materia + curso;
+    }
+    return obj;
+  });
 }
 
 function generateManualEstimationInputsStandalone() {
@@ -1228,7 +1407,13 @@ function buildResolvedCumplimientoRowsForManual_(rows, equivMap, catalogs, targe
     const reglaCode = normalizeCode_(extractCodeFromRule_(regla));
     const materia = String(getFieldByAliases_(row, MANUAL_CONFIG.HEADER_ALIASES.MATERIA) || '').trim();
     const curso = String(getFieldByAliases_(row, MANUAL_CONFIG.HEADER_ALIASES.CURSO) || '').trim();
-    const actualCode = normalizeCode_((materia + curso).replace(/\s+/g, '')) || normalizeCode_(getFieldByAliases_(row, MANUAL_CONFIG.HEADER_ALIASES.ASIGNATURA));
+    // Con RA311_ENRIQUECIDO, una regla CURSANDO trae en "CURSO INSCRITO PERIODO ACTUAL" el
+    // curso que BBDD le asignó ("COD - nombre"); se usa como código realmente cursado cuando la
+    // fila no trae MATERIA+CURSO, para que los inscritos en un curso equivalente también se
+    // reconozcan (p. ej. en REPRUEBAN).
+    const actualCode = normalizeCode_((materia + curso).replace(/\s+/g, '')) ||
+      normalizeCode_(getFieldByAliases_(row, MANUAL_CONFIG.HEADER_ALIASES.ASIGNATURA)) ||
+      normalizeCode_(String(getFieldByAliases_(row, MANUAL_CONFIG.HEADER_ALIASES.CURSO_INSCRITO) || '').split(' - ')[0]);
 
     if (!reglaCode && !actualCode) return;
 
@@ -1253,7 +1438,12 @@ function buildResolvedCumplimientoRowsForManual_(rows, equivMap, catalogs, targe
       regla,
       studentPlan: resolveCatalogSheetNameWithFallback_(catalogRules, studentMajor, studentCatalogPeriod),
       studentCareer: studentCareerRaw,
-      studentCatalog: getFieldByAliases_(row, MANUAL_CONFIG.HEADER_ALIASES.CATALOGO) || ''
+      studentCatalog: getFieldByAliases_(row, MANUAL_CONFIG.HEADER_ALIASES.CATALOGO) || '',
+      // Información de BBDD MAESTRA CENTRALIZADA (vacía si la fuente es un CUMPLIMIENTO MALLA simple)
+      hasEnriched: Object.prototype.hasOwnProperty.call(row, MANUAL_CONFIG.HEADER_ALIASES.ESTADO_ASIGNATURA[0]),
+      vecesReprobada: toNumber_(getFieldByAliases_(row, MANUAL_CONFIG.HEADER_ALIASES.VECES_REPROBADA)),
+      peVigente: String(getFieldByAliases_(row, MANUAL_CONFIG.HEADER_ALIASES.PE_VIGENTE) || '').trim(),
+      cambioPe: String(getFieldByAliases_(row, MANUAL_CONFIG.HEADER_ALIASES.CAMBIO_PE) || '').trim()
     });
   });
 
@@ -1261,7 +1451,19 @@ function buildResolvedCumplimientoRowsForManual_(rows, equivMap, catalogs, targe
 }
 
 
+// Estado de una fila de CUMPLIMIENTO MALLA. Si la fuente es RA311_ENRIQUECIDO (BBDD MAESTRA
+// CENTRALIZADA), manda su columna ESTADO ASIGNATURA: BBDD ya asignó cada inscripción del
+// período a una sola regla pendiente (incluidas Herramientas Interdisciplinares y
+// Concentraciones Tecnológicas) y reconoce convalidaciones sin nota. CURSANDO se rotula como
+// "CURSANDO <período anterior al objetivo>", igual que los inscritos de RAMOS INSCRITOS POR
+// PERIODO. Sin esa columna se usa el criterio de siempre (nota >= 4 -> APROBADO).
 function normalizeManualEstadoCurso_(row, nota, targetPeriod) {
+  const enriched = normalizeText_(getFieldByAliases_(row, MANUAL_CONFIG.HEADER_ALIASES.ESTADO_ASIGNATURA));
+  if (enriched) {
+    if (enriched.indexOf('APROBADO') === 0) return 'APROBADO';
+    if (enriched.indexOf('CURSANDO') === 0) return 'CURSANDO ' + getPreviousPeriod_(targetPeriod);
+    return 'DEBE';
+  }
   if (nota >= 4) return 'APROBADO';
   return 'DEBE';
 }
@@ -1437,7 +1639,7 @@ function writeManualInputSheetForTarget_(ss, target, targetPeriod, targetMajor, 
   const byRut = {};
   function ensureRutRecord_(rut) {
     if (!byRut[rut]) {
-      byRut[rut] = { rut, carrera: '', catalogo: '', target: null, prereqs: {} };
+      byRut[rut] = { rut, carrera: '', catalogo: '', peVigente: '', cambioPe: '', vecesReprobadaTarget: 0, target: null, prereqs: {} };
     }
     return byRut[rut];
   }
@@ -1476,6 +1678,9 @@ function writeManualInputSheetForTarget_(ss, target, targetPeriod, targetMajor, 
       rec.target = chooseBetterManualCourseState_(rec.target, standardized);
       rec.carrera = rec.carrera || r.studentCareer || '';
       rec.catalogo = rec.catalogo || r.studentCatalog || '';
+      rec.vecesReprobadaTarget = Math.max(rec.vecesReprobadaTarget || 0, r.vecesReprobada || 0);
+      rec.peVigente = rec.peVigente || r.peVigente || '';
+      rec.cambioPe = rec.cambioPe || r.cambioPe || '';
     }
 
     allTrackedCanonicals.forEach(prCanonical => {
@@ -1495,6 +1700,8 @@ function writeManualInputSheetForTarget_(ss, target, targetPeriod, targetMajor, 
       rec.prereqs[prCanonical] = chooseBetterManualCourseState_(rec.prereqs[prCanonical], standardized);
       rec.carrera = rec.carrera || r.studentCareer || '';
       rec.catalogo = rec.catalogo || r.studentCatalog || '';
+      rec.peVigente = rec.peVigente || r.peVigente || '';
+      rec.cambioPe = rec.cambioPe || r.cambioPe || '';
     });
   });
 
@@ -1550,6 +1757,9 @@ function writeManualInputSheetForTarget_(ss, target, targetPeriod, targetMajor, 
     header.push('ESTADO ' + prereqShortLabelByCanonical[canonicalCode]);
   });
   header.push('CARRERA', 'CATALOGO');
+  // Columnas de BBDD MAESTRA CENTRALIZADA, solo si la fuente es RA311_ENRIQUECIDO.
+  const hasEnriched = (cumplimientoResolved || []).some(r => r.hasEnriched);
+  if (hasEnriched) header.push('PE VIGENTE', 'CAMBIO A PE NUEVO', 'VECES REPROBADA');
 
   const rows = [];
   rows.push(['CURSO', (targetEnrollmentCodes && targetEnrollmentCodes.length ? targetEnrollmentCodes.join(' / ') : target.repCode) + ' - ' + targetTitle]);
@@ -1558,6 +1768,19 @@ function writeManualInputSheetForTarget_(ss, target, targetPeriod, targetMajor, 
   rows.push(['REPRUEBAN', summary.reprueban]);
   rows.push(['PASAN', summary.pasan]);
   rows.push(['PASAN PRIMER INGRESO', summary.pasanPrimerIngreso || 0]);
+  if (hasEnriched) {
+    // Apoyo para proyectar el cambio de plan: alumnos que DEBEN el curso, siguen en un plan
+    // anterior y, según BBDD, pueden cambiarse al PE nuevo (SÍ) o podrán si aprueban lo que
+    // están cursando (CONDICIONAL). Es solo informativo: no altera HABILITADOS ni PASAN.
+    let puedenCambiar = 0;
+    Object.keys(byRut).forEach(rut => {
+      const rec = byRut[rut];
+      if (!rec.target || rec.target.estadoCurso !== 'DEBE') return;
+      const c = normalizeText_(rec.cambioPe);
+      if (c.indexOf('SI') === 0 || c.indexOf('CONDICIONAL') === 0) puedenCambiar++;
+    });
+    rows.push(['DEBEN Y PUEDEN CAMBIAR A PE NUEVO', puedenCambiar]);
+  }
   rows.push(['CUPOS', '']);
   rows.push(['']);
   rows.push(['INSCRITOS ESPEJO', 'N']);
@@ -1594,6 +1817,7 @@ function writeManualInputSheetForTarget_(ss, target, targetPeriod, targetMajor, 
 
     row.push(rec.carrera || '');
     row.push(rec.catalogo || '');
+    if (hasEnriched) row.push(rec.peVigente || '', rec.cambioPe || '', rec.vecesReprobadaTarget || 0);
     rows.push(row);
   });
 
@@ -2991,7 +3215,7 @@ function revisarEquivalenciasStandalone() {
 function readEquivSheetRowCodeLists_(ss) {
   const out = [];
   for (const sheetName of MANUAL_CONFIG.EQUIV_SHEETS) {
-    const sh = ss.getSheetByName(sheetName);
+    const sh = getSourceSheet_(ss, sheetName);
     if (!sh) continue;
     const values = sh.getDataRange().getValues();
     if (values.length < 2) continue;
@@ -3015,7 +3239,7 @@ function readEquivSheetRowCodeLists_(ss) {
 function readEquivSheetTitlesByCode_(ss) {
   const out = {};
   for (const sheetName of MANUAL_CONFIG.EQUIV_SHEETS) {
-    const sh = ss.getSheetByName(sheetName);
+    const sh = getSourceSheet_(ss, sheetName);
     if (!sh) continue;
     const values = sh.getDataRange().getValues();
     for (let r = 2; r < values.length; r++) {
@@ -3137,8 +3361,12 @@ function chooseCanonicalCode_(codes, preferred2026Codes) {
  * HELPERS GENERALES
  ******************************************************/
 function readSheetObjects_(ss, sheetName) {
-  const sh = ss.getSheetByName(sheetName);
-  if (!sh) throw new Error('No se encontró la hoja "' + sheetName + '"');
+  const sh = getSourceSheet_(ss, sheetName);
+  if (!sh) {
+    const src = getSourceSpec_(ss, sheetName);
+    throw new Error('No se encontró la hoja "' + sheetName + '"' +
+      (src ? ' (configurada como "' + src.sheetName + '" en el archivo ' + src.fileId + ')' : ''));
+  }
   const values = sh.getDataRange().getValues();
   if (!values.length) return [];
   const headers = values[0].map(v => String(v || '').trim());
