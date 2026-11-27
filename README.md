@@ -106,7 +106,9 @@ borran: el script solo las crea si no existen.
 7. **Escribir a mano el valor `CUPOS`** en cada hoja de curso de esos archivos.
 8. **1) Armar planificación de secciones**: crea `PROGRAMACION <período>` desde `PRESUPUESTO`.
 9. **2) Completar CUPOS desde archivos generados**: reparte el CUPOS de cada curso en partes
-   iguales entre sus secciones (el resto va a las primeras; 91 en 3 secciones → 31, 30, 30).
+   iguales entre todas sus secciones, aunque en `PRESUPUESTO` vengan con códigos de distintos
+   planes. Por ejemplo, 91 cupos de Métodos Estadísticos con una sección `ICI3104` y dos
+   `ICI3103` quedan en 31, 30 y 30 (el resto va a las primeras secciones listadas).
 
 > **Volver a generar un archivo de insumos crea un archivo nuevo** con el mismo nombre. El paso
 > 9 usa el más reciente, así que los CUPOS escritos a mano en el anterior no se trasladan solos.
@@ -122,7 +124,7 @@ columnas se buscan por nombre (sin importar su posición), y algunas aceptan ali
 
 | Hoja | Columnas | Notas |
 |---|---|---|
-| `CUMPLIMIENTO MALLA` | `RUT`, `CARRERA`, `CATALOGO` (o `PERIODO CATALOGO`), `REGLA`, `DESCRIPCION REGLA`, `MATERIA`, `CURSO`, `NOTA`. Opcional: `PROGRAMA` | Una fila por regla de la malla de cada alumno. `CARRERA` es `ING` (Plan Común) o `ING` + letra de la especialidad (`INGI`=ICI, `INGO`=IOC, `INGE`=ICE, `INGC`=ICC, `INGA`=ICA, `INGQ`=ICQ). **Puede reemplazarse por `RA311_ENRIQUECIDO` de BBDD** (recomendado). |
+| `CUMPLIMIENTO MALLA` | `RUT`, `CARRERA`, `CATALOGO` (o `PERIODO CATALOGO`), `REGLA`, `DESCRIPCION REGLA`, `MATERIA`, `CURSO`, `NOTA`. Opcional: `PROGRAMA` | Una fila por **regla** de la malla de cada alumno (reporte RA311). Un histórico de cursos sin columna `REGLA` no sirve: en ese caso el script usa `RA311_ENRIQUECIDO` o `RA311` si están en la planilla, y si no, se detiene con un error. `CARRERA` es `ING` (Plan Común) o `ING` + letra de la especialidad (`INGI`=ICI, `INGO`=IOC, `INGE`=ICE, `INGC`=ICC, `INGA`=ICA, `INGQ`=ICQ). **Puede reemplazarse por `RA311_ENRIQUECIDO` de BBDD** (recomendado). |
 | `HISTORICO REPROBADOS` | `CODIGO`, y columnas `APROBADOS <período>` / `REPROBADOS <período>` (p. ej. `APROBADOS 202620`). Opcionales: `CODIGO PE OLD`, `Código Homologado PE2022`, `Curso Homologado 2016` | Para las tasas. Se usan los dos períodos más recientes anteriores al objetivo con datos; si el curso se dicta ambos semestres, los dos últimos del semestre espejo. |
 | `RAMOS INSCRITOS POR PERIODO` | `RUT`, `MATERIA`, `CURSO` (o `ASIGNATURA` con el código) | Inscripciones del período en curso. Se rotulan como `CURSANDO <período anterior al objetivo>`. |
 | `RAMOS INSCRITOS ESPEJO` | `RUT`, `MATERIA`, `CURSO`, `NRC` | Inscripciones del período espejo (objetivo − 1 año, p. ej. 202610 para 202710). |
@@ -162,7 +164,7 @@ Todas se crean solas, con valores por defecto, la primera vez que se necesitan.
 | PARÁMETRO | VALOR | Uso |
 |---|---|---|
 | `PERIODO OBJETIVO` | `202710` | Período a programar. |
-| `FUENTE <hoja>` | ID o URL de un archivo de Drive | Lee esa hoja desde otro archivo (ver [Integración con BBDD](#integración-con-bbdd-maestra-centralizada)). La tercera columna puede indicar el nombre de la hoja en ese archivo. |
+| `FUENTE <hoja>` | ID o URL de un archivo de Drive, o vacío | Lee esa hoja desde otro archivo (ver [Integración con BBDD](#integración-con-bbdd-maestra-centralizada)). La tercera columna puede indicar el nombre de la hoja en ese archivo. Con VALOR vacío y un nombre en la 3ª columna, se lee otra hoja de **este** archivo (p. ej. `FUENTE CUMPLIMIENTO MALLA` → `RA311_ENRIQUECIDO`). |
 
 ### `CONFIGURACION CATALOGOS`
 
@@ -248,7 +250,6 @@ Banner de `PE VIGENTES` (`INGI`, `INGO`, …) se traducen a `ICI`, `IOC`, etc.
 | Columna de `RA311_ENRIQUECIDO` | Uso en CUPOS |
 |---|---|
 | `ESTADO ASIGNATURA` | Reemplaza el criterio "nota ≥ 4 → APROBADO, si no DEBE". BBDD asigna cada inscripción del período a una sola regla (incluidas Herramientas Interdisciplinares y Concentraciones Tecnológicas) y reconoce convalidaciones sin nota. Así HABILITADOS y PASAN parten de un estado correcto por regla. |
-| `CURSO INSCRITO PERIODO ACTUAL` | Si una regla está CURSANDO con un curso equivalente, ese código cuenta como inscrito en el curso (p. ej. para REPRUEBAN). |
 | `PE VIGENTE`, `CAMBIO A PE NUEVO` | Columnas adicionales por alumno en cada hoja de curso, y el resumen **DEBEN Y PUEDEN CAMBIAR A PE NUEVO**. |
 | `VECES REPROBADA` | Columna adicional por alumno: cuántas veces reprobó el curso objetivo. |
 
@@ -301,6 +302,10 @@ Algunos puntos a considerar:
   curso nuevo solo cuando su RA311 / CUMPLIMIENTO MALLA ya refleja las reglas del plan nuevo.
   Hasta entonces se cuenta bajo los códigos antiguos, que de todos modos caen en la misma hoja
   si son equivalentes.
+- **Códigos para contar inscritos.** Además de los códigos del curso, se cuentan inscritos en
+  otros códigos con los que algún alumno cumplió la regla, salvo que esos códigos sean de otro
+  curso del catálogo o estén en `HOMOLOGACIONES NO EQUIVALENTES`. Así, por ejemplo, los inscritos
+  en Probabilidades y Estadística no se cuentan como inscritos en Estadística Aplicada.
 - **Requisitos y semestre salen del PE vigente de la carrera.** Si un curso tiene distinto
   número de exigencias en cada plan, no se fusionan las versiones de `Requisitos`.
 
@@ -317,4 +322,5 @@ Algunos puntos a considerar:
 | Tasas en 0 | El curso no tiene historia en `HISTORICO REPROBADOS`, ni por su código ni por un código equivalente. |
 | Un curso no genera hoja | No está ofertado en el semestre (casillas `Secciones Sem 10/20`), tiene 0 secciones en `PRESUPUESTO`, o su código no empieza con la carrera elegida. |
 | "Cursos sin su propia hoja dentro del archivo externo" (paso 9) | El título de `PROGRAMACION` no coincide con ninguna hoja y ningún código de la fila `CURSO` coincide. Revisar que el archivo `CUPOS <período> <carrera>` sea el más reciente. |
+| Aviso "CUMPLIMIENTO MALLA no tiene la columna REGLA, así que se usó…" | La hoja `CUMPLIMIENTO MALLA` no es el cumplimiento por regla. Agregar en `CONFIGURACION` la fila `FUENTE CUMPLIMIENTO MALLA` con VALOR vacío y `RA311_ENRIQUECIDO` en la 3ª columna. |
 | Columnas `PE VIGENTE` / `CAMBIO A PE NUEVO` no aparecen | La fuente de `CUMPLIMIENTO MALLA` no es `RA311_ENRIQUECIDO` (no tiene la columna `ESTADO ASIGNATURA`). |

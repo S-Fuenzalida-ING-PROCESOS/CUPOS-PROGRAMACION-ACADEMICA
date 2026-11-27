@@ -34,7 +34,6 @@ const MANUAL_CONFIG = {
     ESTADO: ['ESTADO', 'ESTADO CURSO', 'ESTADO_CURSO'],
     // Columnas que agrega BBDD MAESTRA CENTRALIZADA en RA311_ENRIQUECIDO (opcionales):
     ESTADO_ASIGNATURA: ['ESTADO ASIGNATURA'],
-    CURSO_INSCRITO: ['CURSO INSCRITO PERIODO ACTUAL'],
     VECES_REPROBADA: ['VECES REPROBADA'],
     PE_VIGENTE: ['PE VIGENTE'],
     CAMBIO_PE: ['CAMBIO A PE NUEVO'],
@@ -222,8 +221,11 @@ function readSourceSpecs_(ss) {
       if (label.indexOf(SOURCE_CONFIG.PREFIX) !== 0) return;
       const key = label.slice(SOURCE_CONFIG.PREFIX.length).trim();
       const fileId = extractDriveFileId_(row[1]);
-      if (!key || !fileId) return;
-      specs[key] = { fileId, sheetName: String(row[2] || '').trim() };
+      const sheetName = String(row[2] || '').trim();
+      // VALOR vacío + nombre de hoja: otra hoja de ESTE archivo (p. ej. CUMPLIMIENTO MALLA ->
+      // RA311_ENRIQUECIDO cuando BBDD corre en la misma planilla).
+      if (!key || (!fileId && !sheetName)) return;
+      specs[key] = { fileId, sheetName };
     });
   }
   SOURCE_SPECS_CACHE_ = specs;
@@ -252,6 +254,7 @@ function getSourceSpec_(ss, sheetName) {
 function getSourceSheet_(ss, sheetName) {
   const spec = getSourceSpec_(ss, sheetName);
   if (!spec) return ss.getSheetByName(sheetName);
+  if (!spec.fileId) return ss.getSheetByName(spec.sheetName);
   let ext = SOURCE_SPREADSHEET_CACHE_[spec.fileId];
   if (!ext) {
     try {
@@ -631,6 +634,38 @@ function readCatalogSheetObjects_(ss, sheetName) {
   });
 }
 
+// Lee el estado de malla. CUPOS necesita una fila por REGLA (formato RA311): si la hoja
+// CUMPLIMIENTO MALLA (o su FUENTE) no tiene la columna REGLA —p. ej. es un histórico de cursos
+// en vez del cumplimiento de malla— todas las hojas saldrían sin alumnos y sin aviso. En ese
+// caso se usa RA311_ENRIQUECIDO (o RA311) si existe en este archivo, avisándolo; si no existe
+// ninguna, se detiene con un error que explica qué falta.
+function readCumplimientoRows_(ss) {
+  const hasRegla = rows => rows.length > 0 && MANUAL_CONFIG.HEADER_ALIASES.REGLA.some(a => Object.prototype.hasOwnProperty.call(rows[0], a));
+  let rows = [];
+  let missingError = null;
+  try { rows = readSheetObjects_(ss, MANUAL_CONFIG.SHEET_CUMPLIMIENTO); } catch (e) { missingError = e; }
+  if (hasRegla(rows)) return { rows, note: '' };
+
+  const alternativas = ['RA311_ENRIQUECIDO', 'RA311'];
+  for (let i = 0; i < alternativas.length; i++) {
+    if (!ss.getSheetByName(alternativas[i])) continue;
+    const alt = readSheetObjects_(ss, alternativas[i]);
+    if (hasRegla(alt)) {
+      return {
+        rows: alt,
+        note: 'Aviso: "' + MANUAL_CONFIG.SHEET_CUMPLIMIENTO + '" ' + (missingError ? 'no existe' : 'no tiene la columna REGLA') +
+          ', así que se usó la hoja "' + alternativas[i] + '". Para dejarlo explícito, agrega en CONFIGURACION la fila ' +
+          '"FUENTE CUMPLIMIENTO MALLA" con VALOR vacío y "' + alternativas[i] + '" en la tercera columna.'
+      };
+    }
+  }
+  throw new Error(
+    'La hoja "' + MANUAL_CONFIG.SHEET_CUMPLIMIENTO + '" ' + (missingError ? 'no existe' : 'no tiene la columna REGLA') +
+    '. CUPOS necesita el cumplimiento de malla con una fila por regla (reporte RA311, idealmente RA311_ENRIQUECIDO de ' +
+    'BBDD MAESTRA CENTRALIZADA). Agrega esa hoja o configura "FUENTE CUMPLIMIENTO MALLA" en CONFIGURACION.'
+  );
+}
+
 function generateManualEstimationInputsStandalone() {
   const ui = SpreadsheetApp.getUi();
   const sourceSs = SpreadsheetApp.getActiveSpreadsheet();
@@ -664,7 +699,8 @@ function generateManualEstimationInputsStandalone() {
   const rawRowsBySheet = readRawRowsForCatalogSheets_(sourceSs, sheetNames);
   const preferredSheetName = sheetNames[0];
 
-  const cumplimientoRows = readSheetObjects_(sourceSs, MANUAL_CONFIG.SHEET_CUMPLIMIENTO);
+  const cumplimientoRead = readCumplimientoRows_(sourceSs);
+  const cumplimientoRows = cumplimientoRead.rows;
   const historicoRows = readSheetObjects_(sourceSs, MANUAL_CONFIG.SHEET_HISTORICO);
   const inscritosRows = readSheetObjects_(sourceSs, MANUAL_CONFIG.SHEET_INSCRITOS);
   const inscritosEspejoRows = readSheetObjects_(sourceSs, MANUAL_CONFIG.SHEET_INSCRITOS_ESPEJO);
@@ -750,13 +786,15 @@ function generateManualEstimationInputsStandalone() {
       activeStudents,
       directEquivLookup,
       eleccionEspecialidad,
-      sheetNames
+      sheetNames,
+      equivCtx.exclusions
     );
   });
 
   cleanupManualOutputSpreadsheet_(outputSs);
   ui.alert(
     'Se generó el archivo "' + outputSs.getName() + '" con ' + targets.length + ' hojas para ' + targetMajor + ' en el período ' + targetPeriod + '.' +
+    (cumplimientoRead.note ? '\n\n' + cumplimientoRead.note : '') +
     (excluidosPorPresupuesto ? '\n\nCursos excluidos por tener 0 secciones (o vacío) en PRESUPUESTO para ' + targetPeriod + ': ' + excluidosPorPresupuesto + '.' : '')
   );
 }
@@ -1018,6 +1056,13 @@ function completarCuposDesdeArchivosGeneradosStandalone() {
   let sinCuposAsignadoAun = 0;
   const archivosNoEncontrados = new Set();
 
+  // Primero se resuelve la hoja de curso de cada código y se juntan las secciones por HOJA, no
+  // por código: un mismo curso puede venir en PRESUPUESTO con códigos de distintos planes (p. ej.
+  // ICI3104 con 1 sección e ICI3103 con 2, ambos "Métodos Estadísticos"), y su CUPOS —uno solo,
+  // escrito en su única hoja— debe repartirse entre TODAS esas secciones, no asignarse completo a
+  // cada código.
+  const groupsBySheet = {};
+  const groupOrder = [];
   Object.keys(rowIndicesByCode).forEach(code => {
     const rowIdxs = rowIndicesByCode[code];
     const cursoTitle = String(values[rowIdxs[0]][colCurso] || '').trim();
@@ -1042,15 +1087,22 @@ function completarCuposDesdeArchivosGeneradosStandalone() {
     }
     if (!courseSheet) { sinHojaDeCurso++; return; }
 
-    const cuposValue = readCuposValueFromCourseSheet_(courseSheet);
-    if (!cuposValue || cuposValue <= 0) { sinCuposAsignadoAun++; return; }
+    const key = extSs.getId() + '|' + courseSheet.getName();
+    if (!groupsBySheet[key]) { groupsBySheet[key] = { sheet: courseSheet, rowIdxs: [] }; groupOrder.push(key); }
+    rowIdxs.forEach(r => groupsBySheet[key].rowIdxs.push(r));
+  });
 
-    const secciones = rowIdxs.length;
-    const distribuidos = distribuirCuposEnSecciones_(cuposValue, secciones);
+  groupOrder.forEach(key => {
+    const group = groupsBySheet[key];
+    const cuposValue = readCuposValueFromCourseSheet_(group.sheet);
+    if (!cuposValue || cuposValue <= 0) { sinCuposAsignadoAun++; return; }
+    // Orden de la hoja PROGRAMACION, para que el resto vaya a las primeras secciones listadas.
+    const rowIdxs = group.rowIdxs.slice().sort((a, b) => a - b);
+    const distribuidos = distribuirCuposEnSecciones_(cuposValue, rowIdxs.length);
     rowIdxs.forEach((r, i) => {
       sh.getRange(r + 1, colCupos + 1).setValue(distribuidos[i]);
     });
-    seccionesActualizadas += secciones;
+    seccionesActualizadas += rowIdxs.length;
   });
 
   ui.alert(
@@ -1262,7 +1314,14 @@ function buildManualInputTargets_(catalogs, targetPeriod, targetMajor, directEqu
     const offeredFamilyRows = familyRows.filter(isOffered);
     if (!offeredFamilyRows.length) return;
 
-    const vigenteRows = familyRows.filter(r => r.__PLAN_TYPE === vigenteSheetName && titleOf(r));
+    // Dentro del catálogo vigente se prefieren las filas con semestre asignado en la carrera:
+    // un mismo código puede repetirse como variante sin semestre (p. ej. "Métodos Estadísticos
+    // (HI)" junto a "Métodos Estadísticos", ambos ICI3104), y esa variante no debe definir
+    // nombre, requisitos ni semestre de la hoja.
+    const hasSemester = r => getSemesterNumberForMajor_(r, targetMajor) > 0;
+    const vigenteRows = familyRows
+      .filter(r => r.__PLAN_TYPE === vigenteSheetName && titleOf(r))
+      .sort((a, b) => (hasSemester(b) ? 1 : 0) - (hasSemester(a) ? 1 : 0));
     const representativeRow =
       vigenteRows.find(isOffered) ||
       vigenteRows[0] ||
@@ -1407,13 +1466,11 @@ function buildResolvedCumplimientoRowsForManual_(rows, equivMap, catalogs, targe
     const reglaCode = normalizeCode_(extractCodeFromRule_(regla));
     const materia = String(getFieldByAliases_(row, MANUAL_CONFIG.HEADER_ALIASES.MATERIA) || '').trim();
     const curso = String(getFieldByAliases_(row, MANUAL_CONFIG.HEADER_ALIASES.CURSO) || '').trim();
-    // Con RA311_ENRIQUECIDO, una regla CURSANDO trae en "CURSO INSCRITO PERIODO ACTUAL" el
-    // curso que BBDD le asignó ("COD - nombre"); se usa como código realmente cursado cuando la
-    // fila no trae MATERIA+CURSO, para que los inscritos en un curso equivalente también se
-    // reconozcan (p. ej. en REPRUEBAN).
-    const actualCode = normalizeCode_((materia + curso).replace(/\s+/g, '')) ||
-      normalizeCode_(getFieldByAliases_(row, MANUAL_CONFIG.HEADER_ALIASES.ASIGNATURA)) ||
-      normalizeCode_(String(getFieldByAliases_(row, MANUAL_CONFIG.HEADER_ALIASES.CURSO_INSCRITO) || '').split(' - ')[0]);
+    // "CURSO INSCRITO PERIODO ACTUAL" de RA311_ENRIQUECIDO NO se usa como código cursado: BBDD
+    // a veces asigna a una regla un curso distinto por casos excepcionales (p. ej. una
+    // Concentración Tecnológica), y sumarlo haría contar en REPRUEBAN a todos los inscritos de
+    // ese otro curso. El estado CURSANDO de la regla sí se toma de BBDD (ESTADO ASIGNATURA).
+    const actualCode = normalizeCode_((materia + curso).replace(/\s+/g, '')) || normalizeCode_(getFieldByAliases_(row, MANUAL_CONFIG.HEADER_ALIASES.ASIGNATURA));
 
     if (!reglaCode && !actualCode) return;
 
@@ -1469,7 +1526,7 @@ function normalizeManualEstadoCurso_(row, nota, targetPeriod) {
 }
 
 
-function writeManualInputSheetForTarget_(ss, target, targetPeriod, targetMajor, catalogs, historico, currentEnrollments, mirrorEnrollments, cumplimientoResolved, activeStudents, directEquivLookup, eleccionEspecialidad, sheetNames) {
+function writeManualInputSheetForTarget_(ss, target, targetPeriod, targetMajor, catalogs, historico, currentEnrollments, mirrorEnrollments, cumplimientoResolved, activeStudents, directEquivLookup, eleccionEspecialidad, sheetNames, exclusions) {
   const targetRow = target.row;
   const targetCanonical = target.canonicalCode;
   const targetTitle = target.title;
@@ -1534,7 +1591,9 @@ function writeManualInputSheetForTarget_(ss, target, targetPeriod, targetMajor, 
 
   const allCatalogRows = [].concat.apply([], names.map(n => (catalogs[n] && catalogs[n].rows) || []));
   const targetApprovalCodes = Array.from(new Set((target.codeList || [target.repCode]).map(normalizeCode_).filter(Boolean))).sort();
-  const targetEnrollmentCodes = getObservedActualCodesForReglaCodes_(cumplimientoResolved, targetApprovalCodes, targetApprovalCodes);
+  const targetEnrollmentCodes = filterObservedEnrollmentCodes_(
+    getObservedActualCodesForReglaCodes_(cumplimientoResolved, targetApprovalCodes, targetApprovalCodes),
+    targetApprovalCodes, allCatalogRows, exclusions);
 
   // prereqCanonicalsOrdered/prereqMetaByCanonical trackean los prerrequisitos de PRIMER
   // NIVEL del curso objetivo (los que aparecen directamente en su Requisitos) — son los
@@ -1633,7 +1692,9 @@ function writeManualInputSheetForTarget_(ss, target, targetPeriod, targetMajor, 
 
   allTrackedCanonicals.forEach(prCanonical => {
     const meta = prereqMetaByCanonical[prCanonical];
-    meta.enrollmentCodeList = getObservedActualCodesForReglaCodes_(cumplimientoResolved, meta.approvalCodeList || [], meta.approvalCodeList || [meta.code]);
+    meta.enrollmentCodeList = filterObservedEnrollmentCodes_(
+      getObservedActualCodesForReglaCodes_(cumplimientoResolved, meta.approvalCodeList || [], meta.approvalCodeList || [meta.code]),
+      meta.approvalCodeList || [meta.code], allCatalogRows, exclusions);
   });
 
   const byRut = {};
@@ -1909,6 +1970,34 @@ function mergeEnrollmentRecordsIntoManualOutputByCodes_(byRut, currentEnrollment
       rec.carrera = rec.carrera || normalized.studentCareer || '';
       rec.catalogo = rec.catalogo || normalized.studentCatalog || '';
     });
+  });
+}
+
+// Los códigos "observados" (los que algún alumno cursó para cumplir la regla del curso) sirven
+// para contar inscritos en variantes del curso que no están en el catálogo, pero en Banner una
+// regla también se cumple con homologaciones entre asignaturas DISTINTAS o con reemplazos
+// puntuales (p. ej. Estadística Aplicada cumplida con Probabilidades y Estadística, u
+// Optimización con Programación Matemática vía una Concentración Tecnológica). Contar esos
+// códigos sumaría a REPRUEBAN y a PASAN a todos los inscritos de otro curso. Por eso se
+// descartan los códigos observados que: (a) son no equivalentes a algún código del curso según
+// HOMOLOGACIONES NO EQUIVALENTES, o (b) pertenecen en el catálogo a OTRO curso (otro canónico).
+// Los códigos propios del curso (approvalCodes) siempre se conservan.
+function filterObservedEnrollmentCodes_(observedCodes, approvalCodes, allCatalogRows, exclusions) {
+  const approval = Array.from(new Set((approvalCodes || []).map(normalizeCode_).filter(Boolean)));
+  const approvalSet = new Set(approval);
+  const canonicalByCode = {};
+  (allCatalogRows || []).forEach(r => {
+    const c = normalizeCode_(r.__CODE);
+    if (c && !canonicalByCode[c]) canonicalByCode[c] = normalizeCode_(r.__CANONICAL) || c;
+  });
+  const ownCanonicals = new Set(approval.map(c => canonicalByCode[c] || c));
+  return (observedCodes || []).filter(code => {
+    const c = normalizeCode_(code);
+    if (!c) return false;
+    if (approvalSet.has(c)) return true;
+    if (approval.some(a => isExcludedEquivalencePair_(a, c, exclusions))) return false;
+    if (canonicalByCode[c] && !ownCanonicals.has(canonicalByCode[c])) return false;
+    return true;
   });
 }
 
@@ -3365,7 +3454,7 @@ function readSheetObjects_(ss, sheetName) {
   if (!sh) {
     const src = getSourceSpec_(ss, sheetName);
     throw new Error('No se encontró la hoja "' + sheetName + '"' +
-      (src ? ' (configurada como "' + src.sheetName + '" en el archivo ' + src.fileId + ')' : ''));
+      (src ? ' (configurada como "' + src.sheetName + '"' + (src.fileId ? ' en el archivo ' + src.fileId : ' en este archivo') + ')' : ''));
   }
   const values = sh.getDataRange().getValues();
   if (!values.length) return [];
