@@ -743,14 +743,16 @@ function generateManualEstimationInputsStandalone() {
   let excluidosPorPresupuesto = 0;
   if (presupuestoSecciones) {
     targets = targets.filter(target => {
+      // Se suman las secciones de TODOS los códigos del curso que aparecen en PRESUPUESTO, no
+      // solo las del primero: un curso puede venir con un código de plan antiguo en 0 y el
+      // vigente con secciones (o un código ajeno unido por una homologación), y quedarse con el
+      // primero en orden alfabético lo excluía por error.
       const codes = (target.codeList && target.codeList.length ? target.codeList : [target.repCode]).map(normalizeCode_).filter(Boolean);
       let secciones;
-      for (let i = 0; i < codes.length; i++) {
-        if (Object.prototype.hasOwnProperty.call(presupuestoSecciones, codes[i])) {
-          secciones = presupuestoSecciones[codes[i]];
-          break;
-        }
-      }
+      codes.forEach(c => {
+        if (!Object.prototype.hasOwnProperty.call(presupuestoSecciones, c)) return;
+        secciones = (secciones || 0) + (presupuestoSecciones[c] || 0);
+      });
       if (secciones === undefined) return true;
       if (secciones > 0) return true;
       excluidosPorPresupuesto++;
