@@ -516,7 +516,7 @@ function generateManualEstimationInputsStandalone() {
   // planificación real manda por sobre una casilla de catálogo potencialmente desactualizada.
   const presupuestoSecciones = buildPresupuestoSeccionesIndex_(sourceSs, targetPeriod);
 
-  let targets = buildManualInputTargets_(catalogs, targetPeriod, targetMajor, directEquivLookup, presupuestoSecciones, sheetNames);
+  let targets = buildManualInputTargets_(catalogs, targetPeriod, targetMajor, directEquivLookup, presupuestoSecciones, sheetNames, catalogRules, equivMap);
   if (!targets.length) {
     ui.alert('No se encontraron cursos objetivo ofertados para el período ' + targetPeriod + ' y carrera ' + targetMajor + '.');
     return;
@@ -643,7 +643,12 @@ function generateSeccionesPlanificacionStandalone() {
     if (!secciones || secciones <= 0) { sinSeccionesEnPeriodo++; return; }
 
     const finalCode = normalizeCode_(getFieldByAliases_(catalogRow, MANUAL_CONFIG.HEADER_ALIASES.CODIGO)) || codigoCrudo;
-    const finalTitle = String(getFieldByAliases_(catalogRow, MANUAL_CONFIG.HEADER_ALIASES.TITULO) || cursoNombre || finalCode).trim();
+    // Nombre del PE vigente de la carrera (el mismo que usa la hoja de curso en "CUPOS
+    // <período> <carrera>"), aunque PRESUPUESTO traiga el código o nombre de un plan anterior.
+    const finalTitle = String(
+      getVigenteTitleForCode_(finalCode, allCatalogRows, equivMap, catalogRules, targetPeriod) ||
+      getFieldByAliases_(catalogRow, MANUAL_CONFIG.HEADER_ALIASES.TITULO) || cursoNombre || finalCode
+    ).trim();
 
     cursosConSecciones++;
     for (let s = 1; s <= secciones; s++) {
@@ -826,6 +831,7 @@ function completarCuposDesdeArchivosGeneradosStandalone() {
   }
 
   const spreadsheetCache = {};
+  const sheetByCodeCache = {};
   let seccionesActualizadas = 0;
   let sinCarreraValida = 0;
   let sinArchivoExterno = 0;
@@ -847,7 +853,14 @@ function completarCuposDesdeArchivosGeneradosStandalone() {
     }
     if (!extSs) { sinArchivoExterno++; archivosNoEncontrados.add(fileName); return; }
 
-    const courseSheet = findSheetByCourseTitle_(extSs, cursoTitle);
+    let courseSheet = findSheetByCourseTitle_(extSs, cursoTitle);
+    if (!courseSheet) {
+      // Respaldo por código: cada hoja de curso lista en su fila "CURSO" todos los códigos de
+      // la familia (p. ej. "ICI3102 / ICI3103 / ICI3104 - Métodos Estadísticos").
+      const cacheKey = extSs.getId();
+      if (!sheetByCodeCache[cacheKey]) sheetByCodeCache[cacheKey] = buildCourseSheetIndexByCode_(extSs);
+      courseSheet = sheetByCodeCache[cacheKey][code] || null;
+    }
     if (!courseSheet) { sinHojaDeCurso++; return; }
 
     const cuposValue = readCuposValueFromCourseSheet_(courseSheet);
@@ -980,6 +993,26 @@ function findSheetByCourseTitle_(spreadsheet, cursoTitle) {
   return null;
 }
 
+// Índice código -> hoja de curso de un archivo "CUPOS <período> <carrera>", leyendo la fila 1
+// ("CURSO" | "<códigos separados por ' / '> - <título>") de cada hoja. Un código que aparece
+// en más de una hoja se descarta del índice (ambiguo), para no escribir CUPOS de otro curso.
+function buildCourseSheetIndexByCode_(spreadsheet) {
+  const byCode = {};
+  const ambiguous = new Set();
+  spreadsheet.getSheets().forEach(sh => {
+    const head = sh.getRange(1, 1, 1, 2).getValues()[0];
+    if (String(head[0] || '').trim().toUpperCase() !== 'CURSO') return;
+    const codesPart = String(head[1] || '').split(' - ')[0];
+    const codes = Array.from(new Set((codesPart.toUpperCase().replace(/\s+/g, '').match(/[A-Z]{3}\d{4}/g) || [])));
+    codes.forEach(code => {
+      if (byCode[code] && byCode[code] !== sh) ambiguous.add(code);
+      else byCode[code] = sh;
+    });
+  });
+  ambiguous.forEach(code => { delete byCode[code]; });
+  return byCode;
+}
+
 // Recorre la columna A de la hoja de curso buscando la fila cuya etiqueta sea "CUPOS"
 // (en vez de asumir una posición fija) y devuelve el número escrito en la celda de al
 // lado.
@@ -1025,53 +1058,119 @@ function isRowConsideredOfferedForTargets_(row, targetPeriod, presupuestoSeccion
   return isRowOfferedInTargetPeriod_(row, targetPeriod) || isCodeBudgetedInPresupuesto_(row.__CODE, presupuestoSecciones);
 }
 
-function buildManualInputTargets_(catalogs, targetPeriod, targetMajor, directEquivLookup, presupuestoSecciones, sheetNames) {
+// Una hoja por CURSO, no por título: los códigos de la carrera objetivo se agrupan en familias
+// (ver groupCatalogRowsIntoFamilies_) que unen tanto los códigos que las equivalencias tratan
+// como el mismo curso (mismo __CANONICAL, p. ej. ICI3102/ICI3103/ICI3104) como los códigos
+// distintos con el mismo título exacto (comportamiento de siempre). Así un curso renombrado
+// entre planes ("Métodos Estadísticos para la Gestión" -> "Métodos Estadísticos") queda en una
+// sola hoja en vez de dos con la población partida.
+//
+// La fila representativa —de la que salen el nombre de la hoja, el texto de Requisitos y el
+// semestre— es la del PE VIGENTE para la carrera objetivo: el catálogo que CONFIGURACION
+// CATALOGOS asigna a esa carrera para el período objetivo (el que rige a quien ingresa hoy).
+// Si la familia no tiene fila en ese catálogo, se usa el criterio anterior (catálogo preferido).
+function buildManualInputTargets_(catalogs, targetPeriod, targetMajor, directEquivLookup, presupuestoSecciones, sheetNames, catalogRules, equivMap) {
   const out = [];
-  const seenTitleKeys = new Set();
   const names = sheetNames && sheetNames.length ? sheetNames : Object.keys(catalogs);
   const preferredSheetName = names[0];
+  const vigenteSheetName = resolveCatalogSheetNameWithFallback_(catalogRules || [], targetMajor, targetPeriod);
   const combinedRows = [].concat.apply([], names.map(name => (catalogs[name] && catalogs[name].rows) || []));
+  const majorRows = combinedRows.filter(r => String(r.__CODE || '').trim().startsWith(targetMajor));
+  const isOffered = r => isRowConsideredOfferedForTargets_(r, targetPeriod, presupuestoSecciones);
+  const titleOf = r => String(getFieldByAliases_(r, MANUAL_CONFIG.HEADER_ALIASES.TITULO) || '').trim();
 
-  combinedRows.forEach(row => {
-    const code = String(row.__CODE || '').trim();
-    if (!code.startsWith(targetMajor)) return;
-    if (!isRowConsideredOfferedForTargets_(row, targetPeriod, presupuestoSecciones)) return;
+  groupCatalogRowsIntoFamilies_(majorRows).forEach(familyRows => {
+    const offeredFamilyRows = familyRows.filter(isOffered);
+    if (!offeredFamilyRows.length) return;
 
-    const rowTitle = String(getFieldByAliases_(row, MANUAL_CONFIG.HEADER_ALIASES.TITULO) || '').trim();
-    const titleKey = normalizeManualTitleKey_(rowTitle);
-    if (!titleKey) return;
-    if (seenTitleKeys.has(titleKey)) return;
-    seenTitleKeys.add(titleKey);
-
-    const familyRows = combinedRows.filter(r => {
-      if (!String(r.__CODE || '').trim().startsWith(targetMajor)) return false;
-      const t = String(getFieldByAliases_(r, MANUAL_CONFIG.HEADER_ALIASES.TITULO) || '').trim();
-      return normalizeManualTitleKey_(t) === titleKey;
-    });
-
-    const offeredFamilyRows = familyRows.filter(r => isRowConsideredOfferedForTargets_(r, targetPeriod, presupuestoSecciones));
+    const vigenteRows = familyRows.filter(r => r.__PLAN_TYPE === vigenteSheetName && titleOf(r));
     const representativeRow =
-      offeredFamilyRows.find(r => r.__PLAN_TYPE === preferredSheetName) ||
-      offeredFamilyRows[0] ||
-      familyRows.find(r => r.__PLAN_TYPE === preferredSheetName) ||
-      familyRows[0] ||
-      row;
+      vigenteRows.find(isOffered) ||
+      vigenteRows[0] ||
+      offeredFamilyRows.find(r => r.__PLAN_TYPE === preferredSheetName && titleOf(r)) ||
+      offeredFamilyRows.find(r => titleOf(r)) ||
+      offeredFamilyRows[0];
 
-    const standardTitle = String(getFieldByAliases_(representativeRow, MANUAL_CONFIG.HEADER_ALIASES.TITULO) || '').trim() || rowTitle || code;
-    const codeList = Array.from(new Set(familyRows.map(r => normalizeCode_(r.__CODE)).filter(Boolean))).sort();
+    const standardTitle = titleOf(representativeRow) || representativeRow.__CODE;
+    // Además de los códigos con fila de catálogo, se suman los códigos de planes anteriores que
+    // las equivalencias unen a esta familia (mismo canónico, misma carrera) aunque su plan no
+    // esté cargado como catálogo (p. ej. ICI3102 de PE2016): un alumno cuya REGLA aún trae ese
+    // código también debe el curso.
+    const familyCanonicals = new Set(familyRows.map(r => normalizeCode_(r.__CANONICAL)).filter(Boolean));
+    const codeSet = new Set(familyRows.map(r => normalizeCode_(r.__CODE)).filter(Boolean));
+    Object.keys(equivMap || {}).forEach(k => {
+      if (familyCanonicals.has(equivMap[k]) && String(k).startsWith(targetMajor)) codeSet.add(k);
+    });
+    const codeList = Array.from(codeSet).sort();
 
     out.push({
       repCode: representativeRow.__CODE,
       canonicalCode: representativeRow.__CANONICAL,
       title: standardTitle,
       planSource: representativeRow.__PLAN_TYPE,
+      vigenteSheetName: vigenteSheetName,
       row: representativeRow,
       codeList: codeList,
-      titleKey: titleKey
+      titleKey: normalizeManualTitleKey_(standardTitle)
     });
   });
 
   return out.sort((a, b) => String(a.repCode).localeCompare(String(b.repCode)));
+}
+
+// Agrupa filas de catálogo en familias de "mismo curso": dos filas van juntas si comparten
+// código canónico (__CANONICAL, según equivalencias/homologaciones ya filtradas por
+// HOMOLOGACIONES NO EQUIVALENTES) o si tienen exactamente el mismo título normalizado. La unión
+// es transitiva. Devuelve un arreglo de familias (cada una, un arreglo de filas) en el orden
+// de aparición de su primera fila.
+function groupCatalogRowsIntoFamilies_(rows) {
+  const parent = rows.map((_, i) => i);
+  const find = i => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  const union = (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[Math.max(ra, rb)] = Math.min(ra, rb); };
+  const firstByKey = {};
+  rows.forEach((r, i) => {
+    const keys = [];
+    const canonical = normalizeCode_(r.__CANONICAL || r.__CODE);
+    if (canonical) keys.push('C|' + canonical);
+    const titleKey = normalizeManualTitleKey_(getFieldByAliases_(r, MANUAL_CONFIG.HEADER_ALIASES.TITULO));
+    if (titleKey) keys.push('T|' + titleKey);
+    keys.forEach(k => {
+      if (firstByKey[k] === undefined) firstByKey[k] = i;
+      else union(i, firstByKey[k]);
+    });
+  });
+  const byRoot = {};
+  const order = [];
+  rows.forEach((r, i) => {
+    const root = find(i);
+    if (!byRoot[root]) { byRoot[root] = []; order.push(root); }
+    byRoot[root].push(r);
+  });
+  return order.map(root => byRoot[root]);
+}
+
+// Nombre del curso en el PE vigente de su carrera (deducida del prefijo del código), buscando
+// en la misma familia de "mismo curso" que usa buildManualInputTargets_ (mismo canónico según
+// equivMap, mismo prefijo). Se usa en la planificación de secciones para que el título de la
+// hoja PROGRAMACION coincida con el nombre de la hoja de curso del archivo "CUPOS <período>
+// <carrera>". Devuelve '' si no encuentra nada.
+function getVigenteTitleForCode_(code, allRawCatalogRows, equivMap, catalogRules, targetPeriod) {
+  const norm = normalizeCode_(code);
+  if (!norm) return '';
+  const major = extractCodePrefix_(norm);
+  const canonical = equivMap[norm] || norm;
+  const vigenteSheetName = resolveCatalogSheetNameWithFallback_(catalogRules || [], major, targetPeriod);
+  const family = (allRawCatalogRows || []).filter(r => {
+    const c = normalizeCode_(getFieldByAliases_(r, MANUAL_CONFIG.HEADER_ALIASES.CODIGO));
+    return c && extractCodePrefix_(c) === major && (c === norm || (equivMap[c] || c) === canonical);
+  });
+  const titleOf = r => String(getFieldByAliases_(r, MANUAL_CONFIG.HEADER_ALIASES.TITULO) || '').trim();
+  const vigente = family.filter(r => r.__PLAN_TYPE === vigenteSheetName && titleOf(r));
+  const row =
+    vigente.find(r => normalizeCode_(getFieldByAliases_(r, MANUAL_CONFIG.HEADER_ALIASES.CODIGO)) === norm) ||
+    vigente[0] ||
+    null;
+  return row ? titleOf(row) : '';
 }
 
 function createManualOutputSpreadsheet_(sourceSs, targetPeriod, targetMajor) {
@@ -1259,11 +1358,22 @@ function writeManualInputSheetForTarget_(ss, target, targetPeriod, targetMajor, 
     }
     const prereqTitle = String(fallbackTitle || (prereqRow ? getFieldByAliases_(prereqRow, MANUAL_CONFIG.HEADER_ALIASES.TITULO) : '') || '').trim();
     const prereqSeedCode = prereqRow ? prereqRow.__CODE : canonicalCode;
+    // Mismo criterio de "mismo curso" que los cursos objetivo (groupCatalogRowsIntoFamilies_):
+    // título idéntico O mismo código canónico — así un prerrequisito renombrado entre planes
+    // (p. ej. "Métodos Estadísticos para la Gestión" / "Métodos Estadísticos") reconoce como
+    // aprobado a quien lo cumplió bajo cualquiera de sus códigos.
+    const prereqTitleKey = normalizeManualTitleKey_(prereqTitle || getFieldByAliases_(prereqRow || {}, MANUAL_CONFIG.HEADER_ALIASES.TITULO) || '');
     const prereqCodeList = Array.from(new Set(allCatalogRows
-      .filter(r => normalizeManualTitleKey_(getFieldByAliases_(r, MANUAL_CONFIG.HEADER_ALIASES.TITULO)) === normalizeManualTitleKey_(prereqTitle || getFieldByAliases_(prereqRow || {}, MANUAL_CONFIG.HEADER_ALIASES.TITULO) || ''))
+      .filter(r =>
+        (prereqTitleKey && normalizeManualTitleKey_(getFieldByAliases_(r, MANUAL_CONFIG.HEADER_ALIASES.TITULO)) === prereqTitleKey) ||
+        normalizeCode_(r.__CANONICAL) === normalizeCode_(canonicalCode))
       .map(r => normalizeCode_(r.__CODE))
       .filter(Boolean))).sort();
-    const prereqStandardTitle = getStandardCatalogTitleForCodes_(prereqCodeList, allCatalogRows, preferredSheetName) || prereqTitle || prereqSeedCode;
+    // Nombre visible: el del PE vigente de la carrera objetivo (el mismo criterio que el nombre
+    // de la hoja), con el catálogo preferido como respaldo.
+    const prereqStandardTitle =
+      getStandardCatalogTitleForCodes_(prereqCodeList, allCatalogRows, [target.vigenteSheetName, preferredSheetName]) ||
+      prereqTitle || prereqSeedCode;
     const meta = {
       canonicalCode,
       code: prereqSeedCode,
@@ -2127,7 +2237,10 @@ function getStandardCatalogTitleForCodes_(codes, allCatalogRows, preferredSheetN
   const normCodes = new Set((codes || []).map(normalizeCode_).filter(Boolean));
   const rows = (allCatalogRows || []).filter(r => normCodes.has(normalizeCode_(r.__CODE || '')));
   if (!rows.length) return '';
-  const preferred = preferredSheetName ? rows.find(r => r.__PLAN_TYPE === preferredSheetName) : null;
+  // preferredSheetName puede ser un nombre o una lista en orden de prioridad.
+  const prefs = (Array.isArray(preferredSheetName) ? preferredSheetName : [preferredSheetName]).filter(Boolean);
+  let preferred = null;
+  for (let i = 0; i < prefs.length && !preferred; i++) preferred = rows.find(r => r.__PLAN_TYPE === prefs[i]) || null;
   const row = preferred || rows[0];
   return String(getFieldByAliases_(row, MANUAL_CONFIG.HEADER_ALIASES.TITULO) || '').trim();
 }
