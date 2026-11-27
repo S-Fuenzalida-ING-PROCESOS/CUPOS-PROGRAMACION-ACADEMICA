@@ -23,7 +23,9 @@ Todo el código está en `Codigo.gs`.
 6. [Integración con BBDD MAESTRA CENTRALIZADA](#integración-con-bbdd-maestra-centralizada)
 7. [Cómo se calcula cada valor](#cómo-se-calcula-cada-valor)
 8. [Cambio de plan de estudios (PE 2027)](#cambio-de-plan-de-estudios-pe-2027)
-9. [Problemas frecuentes](#problemas-frecuentes)
+9. [Equivalencias: de dónde salen y cómo revisarlas](#equivalencias-de-dónde-salen-y-cómo-revisarlas)
+10. [Limitaciones conocidas](#limitaciones-conocidas)
+11. [Problemas frecuentes](#problemas-frecuentes)
 
 ---
 
@@ -94,6 +96,14 @@ borran: el script solo las crea si no existen.
 
 1. **Cargar o actualizar los datos** (ver [Datos necesarios](#datos-necesarios)), ya sea como
    hojas de esta planilla o apuntando a otros archivos con las filas `FUENTE` de `CONFIGURACION`.
+   Revisar que los períodos calcen con el período objetivo. Por ejemplo, para programar 202710:
+
+   | Dato | Período que debe traer |
+   |---|---|
+   | Estado de malla y `RAMOS INSCRITOS POR PERIODO` | El semestre en curso, anterior al objetivo (202620) |
+   | `RAMOS INSCRITOS ESPEJO` y `CONSOLIDADO NRC` | El mismo semestre un año antes (202610) |
+   | `PRESUPUESTO` | Una columna con el período objetivo (`202710`) |
+
 2. **Configurar el período objetivo** (menú → Configurar período objetivo).
 3. **Revisar la configuración de catálogos.** Usar `CONFIGURACION CATALOGOS` o la hoja
    `PE VIGENTES` de BBDD.
@@ -128,9 +138,9 @@ columnas se buscan por nombre (sin importar su posición), y algunas aceptan ali
 | `HISTORICO REPROBADOS` | `CODIGO`, y columnas `APROBADOS <período>` / `REPROBADOS <período>` (p. ej. `APROBADOS 202620`). Opcionales: `CODIGO PE OLD`, `Código Homologado PE2022`, `Curso Homologado 2016` | Para las tasas. Se usan los dos períodos más recientes anteriores al objetivo con datos; si el curso se dicta ambos semestres, los dos últimos del semestre espejo. |
 | `RAMOS INSCRITOS POR PERIODO` | `RUT`, `MATERIA`, `CURSO` (o `ASIGNATURA` con el código) | Inscripciones del período en curso. Se rotulan como `CURSANDO <período anterior al objetivo>`. |
 | `RAMOS INSCRITOS ESPEJO` | `RUT`, `MATERIA`, `CURSO`, `NRC` | Inscripciones del período espejo (objetivo − 1 año, p. ej. 202610 para 202710). |
-| `PRESUPUESTO` | `CODIGO`, `CURSO`, y una columna por período con el **número de secciones** (p. ej. `202710`) | Un curso con 0 o vacío en el período no genera hoja. Un curso con secciones se considera ofertado aunque el catálogo no lo marque. |
-| Hojas de catálogo (p. ej. `CATALOGO PE2026`, `CATALOGO PE2027`, `CATALOGO OLD`) | `CODIGO` (o `MATERIA` + `CURSO`), `TITULO`, `Requisitos`, `Secciones Sem 10`, `Secciones Sem 20`, una columna por especialidad (`ICI`, `IOC`, …) y `Plan Común` con el semestre | Sus nombres se definen en `CONFIGURACION CATALOGOS` o `PE VIGENTES`. También se acepta el formato de los catálogos de BBDD (encabezados en las primeras 15 filas y código partido en `MATERIA` + `CURSO`). Las casillas de secciones se marcan con `✔`, `X`, `SI` o `1`. |
-| Hojas de homologación por carrera: `ICI`, `IOC`, `ICE`, `ICC`, `ICA`, `ICQ` | Fila 1: plan de cada bloque (`PE 2027`, `PE 2026`, …). Fila 2: encabezados. Desde la fila 3: códigos en las columnas A, C, E… y el nombre de la asignatura a la derecha de cada código | Varios códigos en una celda se separan con `/`. Son las mismas hojas que usa BBDD (`HOMOLOGACIONES_PE`). Opcionales, pero sin ellas no hay equivalencias entre planes. |
+| `PRESUPUESTO` | `CODIGO`, `CURSO`, y una columna por período con el **número de secciones** (p. ej. `202710`) | Se suman las secciones de todos los códigos del curso (p. ej. `ICI3103` + `ICI3104`). Un curso cuyo total es 0 o vacío no genera hoja; un curso que no aparece en `PRESUPUESTO` no se excluye por eso. Un curso con secciones se considera ofertado aunque el catálogo no lo marque. Las filas con algo que no es un código (`BIC`, `CALE`) se ignoran. |
+| Hojas de catálogo (p. ej. `CATALOGO PE2026`, `CATALOGO PE2027`, `CATALOGO OLD`) | `CODIGO` (o `MATERIA` + `CURSO`), `TITULO`, `Requisitos`, `Secciones Sem 10`, `Secciones Sem 20`, una columna por especialidad (`ICI`, `IOC`, …) y `Plan Común` con el semestre | Sus nombres se definen en `CONFIGURACION CATALOGOS` o `PE VIGENTES`. También se acepta el formato de los catálogos de BBDD (encabezados en las primeras 15 filas y código partido en `MATERIA` + `CURSO`). Las casillas de secciones se marcan con `✔`, `X`, `SI` o `1`. Si un código aparece en más de una fila (p. ej. `ICI3104` como "Métodos Estadísticos" y "Métodos Estadísticos (HI)"), la hoja toma la fila que tiene semestre en la carrera. |
+| Hojas de homologación por carrera: `ICI`, `IOC`, `ICE`, `ICC`, `ICA`, `ICQ` | Fila 1: plan de cada bloque (`PE 2027`, `PE 2026`, …). Fila 2: encabezados. Desde la fila 3: códigos en las columnas A, C, E… y el nombre de la asignatura a la derecha de cada código | Varios códigos en una celda se separan con `/`. Son las mismas hojas que usa BBDD (`HOMOLOGACIONES_PE`). Opcionales, pero sin ellas no hay equivalencias entre planes. Conviene dejar solo los planes que aún tienen alumnos activos (ver [Equivalencias](#equivalencias-de-dónde-salen-y-cómo-revisarlas)). |
 
 ### Sintaxis de la columna `Requisitos`
 
@@ -182,7 +192,9 @@ Indica qué hoja de catálogo rige a cada carrera según el período de catálog
 - `CATALOGO HASTA` vacío significa "sin límite".
 - El **PE vigente** de una carrera es el que esta tabla le asigna para el **período objetivo**.
   De ahí salen los nombres de las hojas, los requisitos y los semestres.
-- **Si esta hoja no existe pero sí `PE VIGENTES`** (la de BBDD), se usa `PE VIGENTES`.
+- **Si esta hoja no existe pero sí `PE VIGENTES`** (la de BBDD), se usa `PE VIGENTES`. Si existen
+  las dos, manda `CONFIGURACION CATALOGOS`. Para no mantener dos definiciones que pueden
+  divergir, lo recomendable es borrar `CONFIGURACION CATALOGOS` y dejar solo `PE VIGENTES`.
 
 ### `ELECCION ESPECIALIDAD`
 
@@ -206,14 +218,23 @@ cumpla la exigencia nueva gracias a la homologación sigue viniendo del estado d
 
 ### `REVISION EQUIVALENCIAS` (reporte)
 
-Lista los grupos de códigos que el script trata como un mismo curso y que conviene revisar:
+Lista los grupos de códigos que el script trata como un mismo curso y que conviene revisar.
+**Cada fila es un grupo independiente**: los códigos de una fila no tienen relación con los de
+otra. Las alertas son:
 
 - **CONFLICTO**: dos códigos declarados no equivalentes siguen unidos a través de un tercero.
   Hay que excluir también ese código puente.
-- **NOMBRES DISTINTOS**: los códigos del grupo tienen nombres de asignatura distintos.
-- **CODIGO CON VARIOS NOMBRES**: un código aparece con más de un nombre en las hojas de
-  homologación; suele ser un error de datos.
+- **NOMBRES DISTINTOS**: los códigos del grupo tienen nombres de asignatura distintos. Aparece
+  también por diferencias menores de redacción ("Series de Tiempo" / "Series de Tiempo (E)",
+  "Proyecto Eléctrico" / "Proyectos Eléctricos"), que no son un problema. Lo que hay que buscar
+  son nombres de asignaturas realmente distintas en una misma fila.
+- **CODIGO CON VARIOS NOMBRES**: un mismo código aparece con más de un nombre en las hojas de
+  homologación. Casi siempre es un error de datos, y es la causa típica de que se unan cursos
+  distintos (ver el ejemplo de `ICE5201` más abajo).
 - **GRUPO GRANDE**: 4 o más códigos.
+
+La columna `CANONICO` es solo la etiqueta del grupo: el primer código, en orden alfabético,
+entre los que están en el catálogo vigente.
 
 ---
 
@@ -311,6 +332,67 @@ Algunos puntos a considerar:
 
 ---
 
+## Equivalencias: de dónde salen y cómo revisarlas
+
+Dos códigos quedan unidos como "el mismo curso" si alguna de estas fuentes los vincula, y la
+unión es **transitiva**: si A se une con B y B con C, los tres quedan en el mismo grupo.
+
+| Fuente | Qué se lee |
+|---|---|
+| Hojas de homologación por carrera (`ICI`, `IOC`, …) | Todos los códigos de una misma fila |
+| Hojas de catálogo | Columnas cuyo encabezado contiene `HOMOLOG`, `CODIGO PE OLD`, `CODIGO HOMOLOGADO`, `CURSO HOMOLOGADO`, `CODIGOS BANNER`, `COINCIDENCIA` o `LISTA CRUZADA` |
+| `HISTORICO REPROBADOS` | Las mismas columnas (p. ej. `Código Homologado PE2022`, `Curso Homologado 2016`) |
+
+A todas se les descuentan los pares de `HOMOLOGACIONES NO EQUIVALENTES`.
+
+Por la transitividad, **un solo código mal anotado puede unir dos cursos distintos**. Ejemplo
+real: en las hojas de homologación, `ICE5201` (PE 2016) figuraba a la vez como Artificial
+Intelligence y como Diseño y Simulación de Sistemas Eléctricos. Eso unía Artificial Intelligence
+con Proyecto de Diseño Eléctrico, mezclaba sus poblaciones (HABILITADOS daba 40 en vez de 78) y
+dejaba a Artificial Intelligence fuera de los insumos de ICE.
+
+### Recomendaciones
+
+- **Dejar en las hojas de homologación solo los planes con alumnos activos.** Los planes
+  antiguos casi no aportan, porque nadie tiene sus reglas, y son la principal fuente de cadenas
+  dudosas. En los datos de 202710, quitar las columnas PE 2016 redujo los grupos a revisar de
+  27 a 17 y separó correctamente Artificial Intelligence / Proyecto de Diseño Eléctrico y
+  Proyecto Civil (DPI) / (Estructuras). Las tasas no se pierden: salen de las filas de
+  `HISTORICO REPROBADOS`, que están anotadas con el código actual.
+- Si se quiere quitar un plan por completo, vaciar también sus columnas en `HISTORICO
+  REPROBADOS` (p. ej. `Curso Homologado 2016`) y en las columnas de homologación de
+  `CATALOGO OLD`. Si no, sus códigos siguen entrando a los grupos, aunque sin efecto en los
+  cálculos mientras nadie tenga esas reglas.
+- **Después de cualquier cambio en las homologaciones, correr "Revisar equivalencias"** y
+  resolver cada grupo dudoso de una de dos formas: corregir la fila con el error en la hoja de
+  homologación (lo mejor, porque también lo corrige para BBDD), o agregar el par en
+  `HOMOLOGACIONES NO EQUIVALENTES`.
+- **Para saber de dónde sale un vínculo**, buscar los códigos del grupo en las tres fuentes de
+  la tabla de arriba. El código que aparece en dos filas con nombres distintos suele ser el
+  puente.
+
+---
+
+## Limitaciones conocidas
+
+- **PASAN solo considera prerrequisitos a un semestre de distancia** en el PE vigente. Un alumno
+  atrasado que está cursando un prerrequisito más lejano no se cuenta, aunque pueda inscribir
+  el curso el período siguiente. Ejemplo en 202710: Optimización (semestre 5) exige Cálculo II
+  (semestre 3); 26 alumnos de ICI que deben Optimización están cursando Cálculo II y PASAN da 0.
+  Lo mismo pasa con Métodos Estadísticos, que en PE 2027 está en el semestre 6.
+- **Electivos con reglas genéricas.** Si en el estado de malla un curso solo aparece como
+  "electivo de especialidad" y nunca como una regla con su propio código, no tiene población:
+  HABILITADOS, PASAN y el listado salen vacíos (p. ej. Machine Learning o Inversiones). Para esos
+  cursos la referencia es INSCRITOS ESPEJO.
+- **Las tasas dependen de `HISTORICO REPROBADOS` tal como está.** Si una fila repite los números
+  de otro curso, el curso hereda esa historia. Por ejemplo, en los datos de 202710 la fila de
+  Estadística Aplicada (`ING2206`) tiene los mismos números que Probabilidades y Estadística
+  (`ING2201`).
+- **Volver a generar insumos crea un archivo nuevo**, y los CUPOS escritos a mano en el anterior
+  no se trasladan.
+
+---
+
 ## Problemas frecuentes
 
 | Síntoma | Causa probable |
@@ -318,9 +400,10 @@ Algunos puntos a considerar:
 | `No se encontró la hoja "…"` | Falta la hoja, o su nombre no coincide. Si se usa `FUENTE`, revisar el ID y el nombre de hoja en la 3ª columna. |
 | `No se pudo abrir el archivo configurado…` | El ID es incorrecto o la cuenta no tiene acceso a ese archivo. |
 | Un curso aparece en dos hojas | Sus códigos no están vinculados en las hojas de homologación y tienen títulos distintos. Agregar la fila de homologación. |
-| Dos cursos distintos quedan en una misma hoja | Una homologación entre asignaturas distintas. Agregarla en `HOMOLOGACIONES NO EQUIVALENTES` y revisar con **Revisar equivalencias**. |
+| Dos cursos distintos quedan en una misma hoja | Una homologación entre asignaturas distintas, o un código anotado con dos nombres que hace de puente. Ver [Equivalencias](#equivalencias-de-dónde-salen-y-cómo-revisarlas): corregir la hoja de homologación o agregar el par en `HOMOLOGACIONES NO EQUIVALENTES`. |
 | Tasas en 0 | El curso no tiene historia en `HISTORICO REPROBADOS`, ni por su código ni por un código equivalente. |
-| Un curso no genera hoja | No está ofertado en el semestre (casillas `Secciones Sem 10/20`), tiene 0 secciones en `PRESUPUESTO`, o su código no empieza con la carrera elegida. |
+| Un curso no genera hoja | No está ofertado en el semestre (casillas `Secciones Sem 10/20`), todos sus códigos suman 0 secciones en `PRESUPUESTO`, su código no empieza con la carrera elegida, o quedó dentro de la hoja de otro curso por una equivalencia errónea (buscar su código en la fila `CURSO` de las demás hojas). |
+| HABILITADOS o PASAN en 0 con alumnos que sí deben el curso | Revisar el listado por alumno: si nadie tiene todas las exigencias aprobadas, HABILITADOS 0 es correcto. Para PASAN, ver la regla de un semestre en [Limitaciones conocidas](#limitaciones-conocidas). |
 | "Cursos sin su propia hoja dentro del archivo externo" (paso 9) | El título de `PROGRAMACION` no coincide con ninguna hoja y ningún código de la fila `CURSO` coincide. Revisar que el archivo `CUPOS <período> <carrera>` sea el más reciente. |
 | Aviso "CUMPLIMIENTO MALLA no tiene la columna REGLA, así que se usó…" | La hoja `CUMPLIMIENTO MALLA` no es el cumplimiento por regla. Agregar en `CONFIGURACION` la fila `FUENTE CUMPLIMIENTO MALLA` con VALOR vacío y `RA311_ENRIQUECIDO` en la 3ª columna. |
 | Columnas `PE VIGENTE` / `CAMBIO A PE NUEVO` no aparecen | La fuente de `CUMPLIMIENTO MALLA` no es `RA311_ENRIQUECIDO` (no tiene la columna `ESTADO ASIGNATURA`). |
