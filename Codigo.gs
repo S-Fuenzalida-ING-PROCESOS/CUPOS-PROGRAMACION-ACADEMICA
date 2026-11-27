@@ -95,6 +95,8 @@ function onOpen() {
     .addItem('Configurar período objetivo', 'configurarPeriodoObjetivoStandalone')
     .addItem('Configurar catálogos por carrera', 'configurarCatalogosPorCarreraStandalone')
     .addItem('Configurar elección de especialidad', 'configurarEleccionEspecialidadStandalone')
+    .addItem('Configurar homologaciones no equivalentes', 'configurarHomologacionesNoEquivalentesStandalone')
+    .addItem('Revisar equivalencias', 'revisarEquivalenciasStandalone')
     .addSeparator()
     .addItem('Generar insumos manuales', 'generateManualEstimationInputsStandalone')
     .addSeparator()
@@ -488,18 +490,9 @@ function generateManualEstimationInputsStandalone() {
   const inscritosRows = readSheetObjects_(sourceSs, MANUAL_CONFIG.SHEET_INSCRITOS);
   const inscritosEspejoRows = readSheetObjects_(sourceSs, MANUAL_CONFIG.SHEET_INSCRITOS_ESPEJO);
 
-  const preferredCodes = new Set(
-    (rawRowsBySheet[preferredSheetName] || [])
-      .map(r => normalizeCode_(getFieldByAliases_(r, MANUAL_CONFIG.HEADER_ALIASES.CODIGO)))
-      .filter(Boolean)
-  );
-
-  const directEquivLookup = buildDirectEquivalenceLookup_(sourceSs);
-
-  const equivGroupsSheets = buildEquivalenceGroups_(sourceSs);
-  const equivGroupsHomolog = buildHomologationGroupsFromRows_(sheetNames.map(n => rawRowsBySheet[n]), historicoRows);
-  const mergedGroups = mergeEquivalenceGroupLists_(equivGroupsSheets, equivGroupsHomolog);
-  const equivMap = buildEquivalenceMap_(mergedGroups, preferredCodes);
+  const equivCtx = buildEquivalenceContext_(sourceSs, sheetNames, rawRowsBySheet, historicoRows);
+  const directEquivLookup = equivCtx.directEquivLookup;
+  const equivMap = equivCtx.equivMap;
 
   const catalogs = {};
   sheetNames.forEach(name => { catalogs[name] = buildCatalogIndex_(rawRowsBySheet[name], name, equivMap); });
@@ -507,7 +500,7 @@ function generateManualEstimationInputsStandalone() {
   const activeStudents = buildStudentIndexFromCumplimiento_(cumplimientoRows, catalogRules);
   const currentEnrollments = buildCurrentEnrollmentIndex_(inscritosRows, activeStudents, equivMap, targetPeriod, catalogRules);
   const mirrorEnrollments = buildCurrentEnrollmentIndex_(inscritosEspejoRows, activeStudents, equivMap, getMirrorPeriod_(targetPeriod), catalogRules);
-  const historico = buildHistoricalIndex_(historicoRows, equivMap);
+  const historico = buildHistoricalIndex_(historicoRows, equivMap, equivCtx.exclusions);
   const cumplimientoResolved = buildResolvedCumplimientoRowsForManual_(
     cumplimientoRows,
     equivMap,
@@ -624,13 +617,9 @@ function generateSeccionesPlanificacionStandalone() {
   // manuales, para poder encontrar el histórico de un código bajo su nombre anterior
   // cuando la combinación CODIGO+SECCION no exista tal cual en el período espejo.
   const historicoRows = readSheetObjects_(ss, MANUAL_CONFIG.SHEET_HISTORICO);
-  const preferredCodes = new Set(
-    (rawRowsBySheet[preferredSheetName] || []).map(r => normalizeCode_(getFieldByAliases_(r, MANUAL_CONFIG.HEADER_ALIASES.CODIGO))).filter(Boolean)
-  );
-  const directEquivLookup = buildDirectEquivalenceLookup_(ss);
-  const equivGroupsSheets = buildEquivalenceGroups_(ss);
-  const equivGroupsHomolog = buildHomologationGroupsFromRows_(sheetNames.map(n => rawRowsBySheet[n]), historicoRows);
-  const equivMap = buildEquivalenceMap_(mergeEquivalenceGroupLists_(equivGroupsSheets, equivGroupsHomolog), preferredCodes);
+  const equivCtx = buildEquivalenceContext_(ss, sheetNames, rawRowsBySheet, historicoRows);
+  const directEquivLookup = equivCtx.directEquivLookup;
+  const equivMap = equivCtx.equivMap;
 
   const mirrorPeriod = getMirrorPeriod_(targetPeriod);
   const consolidadoIndex = buildConsolidadoNrcIndex_(ss);
@@ -2100,29 +2089,20 @@ function getManualAllowedEnrollmentCodes_(canonicalCode, title, seedCodes, allCa
   return Array.from(out).sort();
 }
 
-function buildDirectEquivalenceLookup_(ss) {
+// Cada fila de las hojas EQUIV_SHEETS se parte primero en componentes según HOMOLOGACIONES NO
+// EQUIVALENTES (ver splitCodesByExclusions_), para que una homologación entre asignaturas
+// distintas no las vincule como "el mismo curso".
+function buildDirectEquivalenceLookup_(ss, exclusions) {
+  if (exclusions === undefined) exclusions = buildEquivalenceExclusionSet_(ss);
   const lookup = {};
-  for (const sheetName of MANUAL_CONFIG.EQUIV_SHEETS) {
-    const sh = ss.getSheetByName(sheetName);
-    if (!sh) continue;
-    const values = sh.getDataRange().getValues();
-    if (values.length < 2) continue;
-    for (let r = 2; r < values.length; r++) {
-      const row = values[r];
-      const codes = [];
-      for (let c = 0; c < row.length; c += 2) {
-        const cell = String(row[c] || '').trim();
-        if (!cell) continue;
-        cell.split('/').map(x => normalizeCode_(x)).filter(Boolean).forEach(cd => codes.push(cd));
-      }
-      const uniq = Array.from(new Set(codes));
-      if (!uniq.length) continue;
-      uniq.forEach(code => {
+  readEquivSheetRowCodeLists_(ss).forEach(rowCodes => {
+    splitCodesByExclusions_(rowCodes, exclusions).forEach(component => {
+      component.forEach(code => {
         if (!lookup[code]) lookup[code] = [];
-        lookup[code].push(uniq.slice());
+        lookup[code].push(component.slice());
       });
-    }
-  }
+    });
+  });
   return lookup;
 }
 
@@ -2281,13 +2261,20 @@ function getTargetCoursesToEstimate_(catalog, targetPeriod) {
   return out.sort();
 }
 
-function buildHistoricalIndex_(rows, equivMap) {
+// `exclusions` (ver HOMOLOGACIONES NO EQUIVALENTES): si la fila histórica trae un código
+// homologado que NO es equivalente al código realmente dictado (CODIGO), sus resultados no
+// se atribuyen a ese código homologado — p. ej. una fila de "Teoría de Probabilidades" con
+// homologación a "Biología de los Microorganismos" no debe sumar aprobados/reprobados a
+// Biología.
+function buildHistoricalIndex_(rows, equivMap, exclusions) {
   const byCanonical = {};
   rows.forEach(row => {
-    const candidates = [row['CODIGO'], row['CODIGO PE OLD'], row['Código Homologado PE2022'], row['Curso Homologado 2016']]
+    let candidates = [row['CODIGO'], row['CODIGO PE OLD'], row['Código Homologado PE2022'], row['Curso Homologado 2016']]
       .map(v => normalizeCode_(v))
       .filter(Boolean);
     if (!candidates.length) return;
+    const primary = normalizeCode_(row['CODIGO']);
+    if (primary) candidates = candidates.filter(c => c === primary || !isExcludedEquivalencePair_(primary, c, exclusions));
     const canonicals = new Set(candidates.map(code => equivMap[code] || code));
     canonicals.forEach(canonical => {
       if (!byCanonical[canonical]) byCanonical[canonical] = [];
@@ -2681,11 +2668,215 @@ function inferMajor_(career, program) {
 }
 
 /******************************************************
+ * HOMOLOGACIONES NO EQUIVALENTES (hoja "HOMOLOGACIONES NO EQUIVALENTES")
+ *
+ * Las hojas de homologación por carrera (ICI, IOC, ...) vinculan, fila a fila, el código de
+ * una asignatura en cada plan de estudios. El sistema de equivalencias trata cada fila como
+ * "el mismo curso" y además une filas de forma transitiva. Eso es correcto para un curso
+ * que solo cambió de código, pero NO para una homologación entre asignaturas distintas: por
+ * ejemplo, "Teoría de Probabilidades" homologa a "Biología de los Microorganismos", y
+ * "Álgebra e Introducción al Cálculo" homologa a "Introducción al Cálculo" y a "Introducción al
+ * Álgebra y Geometría" a la vez — que, por transitividad, terminarían además siendo el mismo
+ * curso entre sí. Tratarlas como equivalentes mezcla tasas históricas, inscritos espejo y
+ * hojas de curso de asignaturas distintas.
+ *
+ * Esta hoja lista esos pares: cada fila dice que ningún código de "CODIGOS A" es equivalente
+ * a ningún código de "CODIGOS B" (cada celda admite varios códigos separados por "/"). El
+ * vínculo directo entre ellos se elimina al construir equivalencias; la homologación en sí
+ * (que un alumno del plan antiguo cumpla la exigencia nueva) la sigue resolviendo CUMPLIMIENTO
+ * MALLA vía REGLA, así que no se pierde. Ojo: si dos códigos excluidos quedan unidos de todas
+ * formas a través de un TERCER código, el reporte "Revisar equivalencias" lo marca como
+ * conflicto para que se agregue la exclusión que falta.
+ ******************************************************/
+const EQUIV_EXCLUSION_CONFIG = {
+  SHEET: 'HOMOLOGACIONES NO EQUIVALENTES',
+  HEADER_A: 'CODIGOS A',
+  HEADER_B: 'CODIGOS B',
+  HEADER_DESC: 'DESCRIPCION',
+  SEED: [
+    ['ING1100/ING1101', 'ING1107/ING1108', 'Álgebra e Introducción al Cálculo ≠ Introducción al Cálculo / Introducción al Álgebra y Geometría'],
+    ['ING2201', 'ING2206', 'Probabilidades y Estadística ≠ Estadística Aplicada'],
+    ['ING1204', 'ING2106', 'Biología de los Microorganismos ≠ Teoría de Probabilidades']
+  ],
+  SHEET_REVISION: 'REVISION EQUIVALENCIAS'
+};
+
+// Crea la hoja (con los tres casos conocidos como semilla) si todavía no existe.
+function ensureEquivalenceExclusionSheet_(ss) {
+  let sh = ss.getSheetByName(EQUIV_EXCLUSION_CONFIG.SHEET);
+  if (sh) return sh;
+  sh = ss.insertSheet(EQUIV_EXCLUSION_CONFIG.SHEET);
+  const headers = [EQUIV_EXCLUSION_CONFIG.HEADER_A, EQUIV_EXCLUSION_CONFIG.HEADER_B, EQUIV_EXCLUSION_CONFIG.HEADER_DESC];
+  sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
+  sh.getRange(2, 1, EQUIV_EXCLUSION_CONFIG.SEED.length, 3).setValues(EQUIV_EXCLUSION_CONFIG.SEED);
+  sh.setFrozenRows(1);
+  autoResizeAllColumns_(sh);
+  return sh;
+}
+
+function configurarHomologacionesNoEquivalentesStandalone() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ensureEquivalenceExclusionSheet_(ss);
+  ss.setActiveSheet(sh);
+  SpreadsheetApp.getUi().alert(
+    'En la hoja "' + EQUIV_EXCLUSION_CONFIG.SHEET + '" cada fila indica asignaturas que tienen homologación entre sí pero ' +
+    'NO son el mismo curso: ningún código de "' + EQUIV_EXCLUSION_CONFIG.HEADER_A + '" se tratará como equivalente a ' +
+    'ningún código de "' + EQUIV_EXCLUSION_CONFIG.HEADER_B + '" (varios códigos por celda separados por "/").\n\n' +
+    'Después de editarla, corre "Revisar equivalencias" para confirmar que los grupos quedaron bien separados.'
+  );
+}
+
+// Set de pares excluidos, cada uno como "COD1|COD2" con los códigos ordenados.
+function buildEquivalenceExclusionSet_(ss) {
+  ensureEquivalenceExclusionSheet_(ss);
+  const rows = readSheetObjects_(ss, EQUIV_EXCLUSION_CONFIG.SHEET);
+  const out = new Set();
+  const extract = v => Array.from(new Set((String(v || '').toUpperCase().replace(/\s+/g, '').match(/[A-Z]{3}\d{4}/g) || [])));
+  rows.forEach(row => {
+    const a = extract(row[EQUIV_EXCLUSION_CONFIG.HEADER_A]);
+    const b = extract(row[EQUIV_EXCLUSION_CONFIG.HEADER_B]);
+    a.forEach(x => b.forEach(y => { if (x !== y) out.add([x, y].sort().join('|')); }));
+  });
+  return out;
+}
+
+function isExcludedEquivalencePair_(codeA, codeB, exclusions) {
+  if (!exclusions || !exclusions.size) return false;
+  const a = normalizeCode_(codeA);
+  const b = normalizeCode_(codeB);
+  if (!a || !b || a === b) return false;
+  return exclusions.has([a, b].sort().join('|'));
+}
+
+// Parte la lista de códigos de UNA fila de homologación en componentes conexos, uniendo cada
+// par de códigos salvo los pares excluidos. Sin exclusiones devuelve la fila completa como un
+// solo componente (comportamiento de siempre). Ej.: [ING2106, ING1204] con el par excluido ->
+// [[ING2106], [ING1204]]; [ING1108, ING1100, ING1101] -> [[ING1108], [ING1100, ING1101]].
+function splitCodesByExclusions_(codes, exclusions) {
+  const uniq = Array.from(new Set((codes || []).map(normalizeCode_).filter(Boolean)));
+  if (!uniq.length) return [];
+  if (!exclusions || !exclusions.size) return [uniq];
+  const parent = {};
+  uniq.forEach(c => { parent[c] = c; });
+  const find = c => (parent[c] === c ? c : (parent[c] = find(parent[c])));
+  for (let i = 0; i < uniq.length; i++) {
+    for (let j = i + 1; j < uniq.length; j++) {
+      if (isExcludedEquivalencePair_(uniq[i], uniq[j], exclusions)) continue;
+      const ra = find(uniq[i]);
+      const rb = find(uniq[j]);
+      if (ra !== rb) parent[ra] = rb;
+    }
+  }
+  const byRoot = {};
+  uniq.forEach(c => {
+    const r = find(c);
+    (byRoot[r] || (byRoot[r] = [])).push(c);
+  });
+  return Object.keys(byRoot).map(k => byRoot[k]);
+}
+
+// Construcción compartida de equivalencias para todos los flujos (insumos manuales,
+// planificación de secciones, reporte de revisión), aplicando HOMOLOGACIONES NO EQUIVALENTES.
+function buildEquivalenceContext_(ss, sheetNames, rawRowsBySheet, historicoRows) {
+  const exclusions = buildEquivalenceExclusionSet_(ss);
+  const preferredSheetName = (sheetNames || [])[0];
+  const preferredCodes = new Set(
+    ((rawRowsBySheet || {})[preferredSheetName] || [])
+      .map(r => normalizeCode_(getFieldByAliases_(r, MANUAL_CONFIG.HEADER_ALIASES.CODIGO)))
+      .filter(Boolean)
+  );
+  const directEquivLookup = buildDirectEquivalenceLookup_(ss, exclusions);
+  const groupsSheets = buildEquivalenceGroups_(ss, exclusions);
+  const groupsHomolog = buildHomologationGroupsFromRows_((sheetNames || []).map(n => rawRowsBySheet[n]), historicoRows, exclusions);
+  const groups = mergeEquivalenceGroupLists_(groupsSheets, groupsHomolog);
+  const equivMap = buildEquivalenceMap_(groups, preferredCodes);
+  return { exclusions, directEquivLookup, groups, equivMap };
+}
+
+// Menú "Revisar equivalencias": escribe la hoja REVISION EQUIVALENCIAS con los grupos de
+// códigos que el sistema tratará como un mismo curso y que conviene revisar a mano:
+//   - CONFLICTO: el grupo contiene un par declarado como no equivalente (quedaron unidos a
+//     través de un tercer código; falta agregar otra exclusión).
+//   - NOMBRES DISTINTOS: los códigos del grupo tienen nombres de asignatura distintos.
+//   - CODIGO CON VARIOS NOMBRES: un mismo código aparece con más de un nombre en las hojas
+//     de homologación (posible error de datos que encadena cursos distintos).
+//   - GRUPO GRANDE: 4 o más códigos.
+function revisarEquivalenciasStandalone() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const catalogRules = buildCatalogConfigRules_(ss);
+  const sheetNames = getDistinctCatalogSheetNamesFromRules_(catalogRules);
+  const rawRowsBySheet = readRawRowsForCatalogSheets_(ss, sheetNames);
+  const historicoRows = readSheetObjects_(ss, MANUAL_CONFIG.SHEET_HISTORICO);
+  const ctx = buildEquivalenceContext_(ss, sheetNames, rawRowsBySheet, historicoRows);
+
+  const titlesByCode = readEquivSheetTitlesByCode_(ss);
+  sheetNames.forEach(name => {
+    (rawRowsBySheet[name] || []).forEach(r => {
+      const code = normalizeCode_(getFieldByAliases_(r, MANUAL_CONFIG.HEADER_ALIASES.CODIGO));
+      const title = String(getFieldByAliases_(r, MANUAL_CONFIG.HEADER_ALIASES.TITULO) || '').trim();
+      if (!code || !title) return;
+      if (!titlesByCode[code]) titlesByCode[code] = new Set();
+      titlesByCode[code].add(title);
+    });
+  });
+  const titleKeysForCode = code => Array.from(new Set(Array.from(titlesByCode[code] || []).map(normalizeManualTitleKey_)));
+
+  const out = [['ALERTAS', 'CANONICO', 'N CODIGOS', 'CODIGOS', 'NOMBRES']];
+  ctx.groups.forEach(group => {
+    const codes = group.slice().sort();
+    const alerts = [];
+    for (let i = 0; i < codes.length; i++) {
+      for (let j = i + 1; j < codes.length; j++) {
+        if (isExcludedEquivalencePair_(codes[i], codes[j], ctx.exclusions)) alerts.push('CONFLICTO ' + codes[i] + '/' + codes[j]);
+      }
+    }
+    const allTitleKeys = new Set();
+    codes.forEach(c => titleKeysForCode(c).forEach(t => allTitleKeys.add(t)));
+    if (allTitleKeys.size > 1) alerts.push('NOMBRES DISTINTOS');
+    const multi = codes.filter(c => titleKeysForCode(c).length > 1);
+    if (multi.length) alerts.push('CODIGO CON VARIOS NOMBRES: ' + multi.join(', '));
+    if (codes.length >= 4) alerts.push('GRUPO GRANDE');
+    if (!alerts.length) return;
+    out.push([
+      alerts.join(' | '),
+      ctx.equivMap[codes[0]] || codes[0],
+      codes.length,
+      codes.join(', '),
+      codes.map(c => c + ': ' + Array.from(titlesByCode[c] || []).join(' / ')).join('\n')
+    ]);
+  });
+
+  const header = out.shift();
+  out.sort((a, b) => (b[0].indexOf('CONFLICTO') === 0) - (a[0].indexOf('CONFLICTO') === 0) || b[2] - a[2]);
+  out.unshift(header);
+
+  const existing = ss.getSheetByName(EQUIV_EXCLUSION_CONFIG.SHEET_REVISION);
+  if (existing) ss.deleteSheet(existing);
+  const sh = ss.insertSheet(EQUIV_EXCLUSION_CONFIG.SHEET_REVISION);
+  sh.getRange(1, 1, out.length, header.length).setValues(out);
+  sh.getRange(1, 1, 1, header.length).setFontWeight('bold');
+  sh.setFrozenRows(1);
+  autoResizeAllColumns_(sh);
+  ss.setActiveSheet(sh);
+
+  const conflictos = out.filter(r => String(r[0]).indexOf('CONFLICTO') >= 0).length;
+  SpreadsheetApp.getUi().alert(
+    'Grupos de equivalencia: ' + ctx.groups.length + '. Para revisar: ' + (out.length - 1) +
+    (conflictos ? ' (' + conflictos + ' con CONFLICTO de exclusión).' : '.') +
+    '\n\nSi un grupo une asignaturas distintas, agrega el par en "' + EQUIV_EXCLUSION_CONFIG.SHEET + '" y vuelve a revisar.'
+  );
+}
+
+/******************************************************
  * EQUIVALENCIAS
  ******************************************************/
-function buildEquivalenceGroups_(ss) {
-  const allGroups = [];
-  const seenKeys = new Set();
+// Lee las hojas de homologación por carrera (EQUIV_SHEETS: ICC, ICI, IOC, ...). Formato: fila 1
+// con el plan de cada bloque ("PE 2027", "PE 2026", ...), fila 2 con encabezados, datos desde la
+// fila 3; los códigos van en las columnas A, C, E, ... (la columna de al lado trae el nombre de
+// la asignatura) y una celda puede traer varios códigos separados por "/". Devuelve, por cada
+// fila con al menos un código, la lista de códigos distintos de esa fila.
+function readEquivSheetRowCodeLists_(ss) {
+  const out = [];
   for (const sheetName of MANUAL_CONFIG.EQUIV_SHEETS) {
     const sh = ss.getSheetByName(sheetName);
     if (!sh) continue;
@@ -2700,23 +2891,60 @@ function buildEquivalenceGroups_(ss) {
         cell.split('/').map(x => normalizeCode_(x)).filter(Boolean).forEach(cd => codes.push(cd));
       }
       const uniq = Array.from(new Set(codes));
-      if (uniq.length < 2) continue;
-      const key = uniq.slice().sort().join('|');
-      if (!seenKeys.has(key)) {
-        seenKeys.add(key);
-        allGroups.push(uniq);
+      if (uniq.length) out.push(uniq);
+    }
+  }
+  return out;
+}
+
+// Mapa código -> Set de nombres de asignatura, según las hojas EQUIV_SHEETS (la columna a la
+// derecha de cada código). Solo se usa para el reporte REVISION EQUIVALENCIAS.
+function readEquivSheetTitlesByCode_(ss) {
+  const out = {};
+  for (const sheetName of MANUAL_CONFIG.EQUIV_SHEETS) {
+    const sh = ss.getSheetByName(sheetName);
+    if (!sh) continue;
+    const values = sh.getDataRange().getValues();
+    for (let r = 2; r < values.length; r++) {
+      const row = values[r];
+      for (let c = 0; c < row.length; c += 2) {
+        const title = String(row[c + 1] || '').trim();
+        if (!title) continue;
+        String(row[c] || '').split('/').map(x => normalizeCode_(x)).filter(Boolean).forEach(code => {
+          if (!out[code]) out[code] = new Set();
+          out[code].add(title);
+        });
       }
     }
   }
+  return out;
+}
+
+function buildEquivalenceGroups_(ss, exclusions) {
+  if (exclusions === undefined) exclusions = buildEquivalenceExclusionSet_(ss);
+  const allGroups = [];
+  const seenKeys = new Set();
+  readEquivSheetRowCodeLists_(ss).forEach(rowCodes => {
+    splitCodesByExclusions_(rowCodes, exclusions).forEach(component => {
+      if (component.length < 2) return;
+      const key = component.slice().sort().join('|');
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
+      allGroups.push(component);
+    });
+  });
   return mergeOverlappingGroups_(allGroups);
 }
 
-function buildHomologationGroupsFromRows_(catalogRowArrays, historicoRows) {
+function buildHomologationGroupsFromRows_(catalogRowArrays, historicoRows, exclusions) {
   const groups = [];
   (catalogRowArrays || []).concat([historicoRows]).forEach(arr => {
     (arr || []).forEach(row => {
       const codes = extractHomologationCodesFromRow_(row);
-      if (codes.length >= 2) groups.push(codes);
+      if (codes.length < 2) return;
+      splitCodesByExclusions_(codes, exclusions).forEach(component => {
+        if (component.length >= 2) groups.push(component);
+      });
     });
   });
   return mergeOverlappingGroups_(groups);
