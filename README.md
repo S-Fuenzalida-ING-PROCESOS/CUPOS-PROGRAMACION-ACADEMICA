@@ -68,7 +68,10 @@ HABILITADOS              n
 REPRUEBAN                n
 PASAN                    n
 PASAN PRIMER INGRESO     n
-DEBEN Y PUEDEN CAMBIAR…  n   (solo si se usa RA311_ENRIQUECIDO)
+DEMANDA POR PE  | TOTAL | HABILITADOS | REPRUEBAN | PASAN | PASAN PRIMER INGRESO | CODIGO
+PE OLD          |   11  |     10      |     1     |   0   |          0           | ICI3102
+PE 2026         |   16  |      8      |     8     |   0   |          0           | ICI3103
+PE 2027         |    0  |      0      |     0     |   0   |          0           | ICI3104
 CUPOS                    ← se completa a mano
 INSCRITOS ESPEJO         n
 RUT | CURSO OBJETIVO | ESTADO | (RUT | PRERREQ | ESTADO) x N | ESTADO <prerreq>... | CARRERA | CATALOGO [| PE VIGENTE | CAMBIO A PE NUEVO | VECES REPROBADA]
@@ -76,6 +79,27 @@ RUT | CURSO OBJETIVO | ESTADO | (RUT | PRERREQ | ESTADO) x N | ESTADO <prerreq>.
 
 A la derecha, una tabla **TASAS** muestra las tasas históricas de aprobación y reprobación del
 curso y de cada prerrequisito.
+
+### Demanda por PE
+
+El bloque **DEMANDA POR PE** separa HABILITADOS, REPRUEBAN, PASAN y PASAN PRIMER INGRESO según
+el plan en que está **actualmente** cada alumno. Sirve para repartir los cupos entre los NRC de
+una lista cruzada, donde cada plan tiene su propio código.
+
+- **Qué filas aparecen.** Una por cada catálogo que la configuración (`CONFIGURACION CATALOGOS`
+  o `PE VIGENTES`) asigna a la carrera del archivo. PE 2027 aparece solo en las carreras donde
+  aplica. Si hay alumnos en un plan que la carrera no tiene configurado, también se muestra.
+- **A qué PE pertenece cada alumno.** El que la configuración le asigna según su carrera y su
+  período de catálogo. A un alumno aún en Plan Común se le asigna el PE que le correspondería en
+  la carrera del archivo. Para REPRUEBAN se clasifica a los inscritos del curso del mismo modo.
+- **TOTAL** es la suma de las cuatro columnas de esa fila.
+- **CODIGO** es el código del curso en ese PE, el que identifica su NRC dentro de la lista
+  cruzada.
+- **Redondeo.** Cada columna se reparte por resto mayor, así que las filas suman exactamente los
+  totales de arriba.
+
+El bloque muestra el plan **actual**. Los alumnos que se cambiarán de plan siguen contando en su
+PE de origen hasta que su período de catálogo cambie en Banner.
 
 ---
 
@@ -272,7 +296,7 @@ Banner de `PE VIGENTES` (`INGI`, `INGO`, …) se traducen a `ICI`, `IOC`, etc.
 | Columna de `RA311_ENRIQUECIDO` | Uso en CUPOS |
 |---|---|
 | `ESTADO ASIGNATURA` | Reemplaza el criterio "nota ≥ 4 → APROBADO, si no DEBE". BBDD asigna cada inscripción del período a una sola regla (incluidas Herramientas Interdisciplinares y Concentraciones Tecnológicas) y reconoce convalidaciones sin nota. Así HABILITADOS y PASAN parten de un estado correcto por regla. |
-| `PE VIGENTE`, `CAMBIO A PE NUEVO` | Columnas adicionales por alumno en cada hoja de curso, y el resumen **DEBEN Y PUEDEN CAMBIAR A PE NUEVO**. |
+| `PE VIGENTE`, `CAMBIO A PE NUEVO` | Columnas adicionales por alumno en cada hoja de curso. |
 | `VECES REPROBADA` | Columna adicional por alumno: cuántas veces reprobó el curso objetivo. |
 
 Si `CUMPLIMIENTO MALLA` no trae estas columnas, el script funciona como siempre y no agrega
@@ -298,7 +322,7 @@ Definiciones comunes:
 | **REPRUEBAN** | Inscritos hoy en el curso × tasa histórica de reprobación del curso. |
 | **PASAN** | Alumnos que DEBEN el curso y están cursando hoy alguna exigencia directa, ponderados por la tasa histórica de aprobación de lo que les falta. Los alumnos se agrupan según qué exigencias tienen aprobadas o en curso, asumiendo independencia entre exigencias. Las exigencias `(p)` se consideran como condición adicional. |
 | **PASAN PRIMER INGRESO** | Lo mismo, para alumnos aún en Plan Común (carrera `ING`) que cursan un prerrequisito común, ponderado por la fracción de `ELECCION ESPECIALIDAD` que se estima elegirá esta especialidad. |
-| **DEBEN Y PUEDEN CAMBIAR A PE NUEVO** | (Solo con BBDD.) Alumnos que DEBEN el curso, están en un plan anterior y pueden cambiarse al PE nuevo (`SÍ`) o podrán si aprueban lo que cursan (`CONDICIONAL`). Es informativo: no altera los demás valores. |
+| **DEMANDA POR PE** | Los cuatro valores anteriores, separados según el PE actual de cada alumno (ver [Demanda por PE](#demanda-por-pe)). |
 | **INSCRITOS ESPEJO** | Alumnos inscritos en el curso en el período espejo. |
 | **CUPOS** | Lo define la persona a cargo, a partir de los valores anteriores. |
 

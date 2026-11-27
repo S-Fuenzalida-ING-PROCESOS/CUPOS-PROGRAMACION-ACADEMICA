@@ -789,7 +789,8 @@ function generateManualEstimationInputsStandalone() {
       directEquivLookup,
       eleccionEspecialidad,
       sheetNames,
-      equivCtx.exclusions
+      equivCtx.exclusions,
+      catalogRules
     );
   });
 
@@ -1528,7 +1529,7 @@ function normalizeManualEstadoCurso_(row, nota, targetPeriod) {
 }
 
 
-function writeManualInputSheetForTarget_(ss, target, targetPeriod, targetMajor, catalogs, historico, currentEnrollments, mirrorEnrollments, cumplimientoResolved, activeStudents, directEquivLookup, eleccionEspecialidad, sheetNames, exclusions) {
+function writeManualInputSheetForTarget_(ss, target, targetPeriod, targetMajor, catalogs, historico, currentEnrollments, mirrorEnrollments, cumplimientoResolved, activeStudents, directEquivLookup, eleccionEspecialidad, sheetNames, exclusions, catalogRules) {
   const targetRow = target.row;
   const targetCanonical = target.canonicalCode;
   const targetTitle = target.title;
@@ -1797,7 +1798,8 @@ function writeManualInputSheetForTarget_(ss, target, targetPeriod, targetMajor, 
     mirrorEnrollments,
     cumplimientoResolved,
     historico,
-    eleccionEspecialidad
+    eleccionEspecialidad,
+    planOfRut: (rut, rec) => resolveStudentPlanSheet_(rut, rec, activeStudents, catalogRules, targetMajor)
   });
 
   // Rótulos cortos ÚNICOS dentro del conjunto de prerrequisitos de ESTE curso objetivo (ver
@@ -1831,19 +1833,7 @@ function writeManualInputSheetForTarget_(ss, target, targetPeriod, targetMajor, 
   rows.push(['REPRUEBAN', summary.reprueban]);
   rows.push(['PASAN', summary.pasan]);
   rows.push(['PASAN PRIMER INGRESO', summary.pasanPrimerIngreso || 0]);
-  if (hasEnriched) {
-    // Apoyo para proyectar el cambio de plan: alumnos que DEBEN el curso, siguen en un plan
-    // anterior y, según BBDD, pueden cambiarse al PE nuevo (SÍ) o podrán si aprueban lo que
-    // están cursando (CONDICIONAL). Es solo informativo: no altera HABILITADOS ni PASAN.
-    let puedenCambiar = 0;
-    Object.keys(byRut).forEach(rut => {
-      const rec = byRut[rut];
-      if (!rec.target || rec.target.estadoCurso !== 'DEBE') return;
-      const c = normalizeText_(rec.cambioPe);
-      if (c.indexOf('SI') === 0 || c.indexOf('CONDICIONAL') === 0) puedenCambiar++;
-    });
-    rows.push(['DEBEN Y PUEDEN CAMBIAR A PE NUEVO', puedenCambiar]);
-  }
+  buildPlanBreakdownRows_(summary.byPlan, catalogRules, targetMajor, names, allCatalogRows, targetApprovalCodes).forEach(r => rows.push(r));
   rows.push(['CUPOS', '']);
   rows.push(['']);
   rows.push(['INSCRITOS ESPEJO', 'N']);
@@ -2130,8 +2120,19 @@ function computeManualSummaryValues_(ctx) {
     mirrorEnrollments,
     cumplimientoResolved,
     historico,
-    eleccionEspecialidad
+    eleccionEspecialidad,
+    planOfRut
   } = ctx;
+
+  // Desglose por PE actual del alumno (ver buildPlanBreakdownRows_): para cada valor se
+  // acumula, además del total, el aporte (sin redondear) de los alumnos de cada PE.
+  const planOf = (rut, rec) => (typeof planOfRut === 'function' ? planOfRut(rut, rec) : '') || '';
+  const rawByPlan = {};
+  const addRaw = (plan, field, value) => {
+    if (!value) return;
+    if (!rawByPlan[plan]) rawByPlan[plan] = { habilitados: 0, reprueban: 0, pasan: 0, pasanPrimerIngreso: 0 };
+    rawByPlan[plan][field] += value;
+  };
 
   const clauses = prereqClauses || [];
   const targetSem = getSemesterNumberForMajor_(targetRow, extractCodePrefix_(targetRow.__CODE));
@@ -2161,7 +2162,7 @@ function computeManualSummaryValues_(ctx) {
         });
       });
     });
-    if (ok) habilitados++;
+    if (ok) { habilitados++; addRaw(planOf(rut, rec), 'habilitados', 1); }
   });
 
   const targetEnrolledCount = countCurrentEnrolledByCodes_(currentEnrollments, targetEnrollmentCodes || []);
@@ -2169,6 +2170,14 @@ function computeManualSummaryValues_(ctx) {
   const targetOffered20 = hasTicket_(getFieldByAliases_(targetRow, MANUAL_CONFIG.HEADER_ALIASES.SECCIONES_20));
   const targetFail = getHistoricalRateForCourse_(targetCanonical, historico, targetPeriod, 'FAIL', targetOffered10, targetOffered20);
   const reprueban = Math.round(targetEnrolledCount * targetFail.rate);
+  if (targetFail.rate) {
+    const enrolledRuts = new Set();
+    Array.from(new Set((targetEnrollmentCodes || []).map(normalizeCode_).filter(Boolean))).forEach(code => {
+      const bucket = currentEnrollments.byCode && currentEnrollments.byCode[code];
+      if (bucket && bucket.students) bucket.students.forEach(rut => enrolledRuts.add(rut));
+    });
+    enrolledRuts.forEach(rut => addRaw(planOf(rut, byRut[rut]), 'reprueban', targetFail.rate));
+  }
 
   // PASAN: para cada exigencia (clause) del curso objetivo, se consideran las
   // alternativas de un solo curso (sin "Y" interno) que estén exactamente un semestre
@@ -2332,6 +2341,9 @@ function computeManualSummaryValues_(ctx) {
 
         const key = pending.join(',');
         countByPendingKey[key] = (countByPendingKey[key] || 0) + gatingWeight;
+        let w = gatingWeight;
+        pending.forEach(i => { w *= pasanClauses[i].rate; });
+        addRaw(planOf(rut, rec), 'pasan', w);
       });
 
       // Alumnos todavía en Plan Común (nunca tienen target DEBE, así que no están en el
@@ -2368,6 +2380,9 @@ function computeManualSummaryValues_(ctx) {
 
           const key = pending.join(',');
           countByPendingKeyPlanComun[key] = (countByPendingKeyPlanComun[key] || 0) + gatingWeight;
+          let w = gatingWeight * shareTargetMajor;
+          pending.forEach(i => { w *= pasanClauses[i].rate; });
+          addRaw(planOf(rut, rec), 'pasanPrimerIngreso', w);
         });
       }
 
@@ -2391,7 +2406,101 @@ function computeManualSummaryValues_(ctx) {
 
   const mirrorTargetTotal = countCurrentEnrolledByCodes_(mirrorEnrollments, targetEnrollmentCodes || []);
 
-  return { habilitados, reprueban, pasan, pasanPrimerIngreso, mirrorTargetTotal };
+  // Desglose entero por PE que suma exactamente cada total de arriba (resto mayor).
+  const plans = Object.keys(rawByPlan);
+  const byPlan = {};
+  plans.forEach(pl => { byPlan[pl] = {}; });
+  [['habilitados', habilitados], ['reprueban', reprueban], ['pasan', pasan], ['pasanPrimerIngreso', pasanPrimerIngreso]].forEach(([field, total]) => {
+    const parts = apportionToTotal_(plans.map(pl => rawByPlan[pl][field]), total);
+    plans.forEach((pl, i) => { byPlan[pl][field] = parts[i]; });
+  });
+
+  return { habilitados, reprueban, pasan, pasanPrimerIngreso, mirrorTargetTotal, byPlan };
+}
+
+// PE actual de un alumno para el desglose por PE: la hoja de catálogo que CONFIGURACION
+// CATALOGOS / PE VIGENTES asigna a su carrera y período de catálogo. Para alumnos aún en Plan
+// Común (o sin carrera conocida) se usa la carrera del archivo, porque el desglose responde a
+// "con qué plan llegarán a este curso". '' si no hay período de catálogo.
+function resolveStudentPlanSheet_(rut, rec, activeStudents, catalogRules, targetMajor) {
+  const st = (activeStudents && activeStudents[rut]) || {};
+  const catalogPeriod = toNumber_((rec && rec.catalogo) || st.catalogPeriod);
+  if (!catalogPeriod) return '';
+  let major = st.major || inferMajor_((rec && rec.carrera) || '', '');
+  if (!major || major === ESPECIALIDAD_CONFIG.CARRERA_PLAN_COMUN) major = targetMajor;
+  return resolveCatalogSheetNameWithFallback_(catalogRules || [], major, catalogPeriod);
+}
+
+// Rótulo de una hoja de catálogo para el desglose: "CATALOGO PE2027" -> "PE 2027",
+// "CATALOGO OLD" -> "PE OLD".
+function planLabelForSheet_(sheetName) {
+  let s = String(sheetName || '').trim().toUpperCase().replace(/^CATALOGO\s*/, '');
+  s = s.replace(/^PE\s*(\d)/, 'PE $1');
+  if (!s) return 'SIN PE';
+  return s.indexOf('PE') === 0 ? s : 'PE ' + s;
+}
+
+// Orden del desglose: planes antiguos ("OLD") primero y luego por año.
+function planSortKey_(sheetName) {
+  const s = String(sheetName || '').toUpperCase();
+  if (s.indexOf('OLD') >= 0) return 0;
+  const m = s.match(/(\d{4})/);
+  return m ? Number(m[1]) : 9999;
+}
+
+// Filas "DEMANDA POR PE" de la hoja de curso: una por cada catálogo que la configuración asigna
+// a la carrera del archivo (PE 2027 solo donde aplica), más cualquier otro PE en que haya
+// alumnos. Cada fila trae TOTAL (= HABILITADOS + REPRUEBAN + PASAN + PASAN PRIMER INGRESO de
+// los alumnos de ese PE), el desglose, y los códigos del curso en ese PE —el que identifica su
+// NRC dentro de la lista cruzada—.
+function buildPlanBreakdownRows_(byPlan, catalogRules, targetMajor, sheetNames, allCatalogRows, targetApprovalCodes) {
+  const major = String(targetMajor || '').trim().toUpperCase();
+  const sheets = new Set();
+  (catalogRules || []).forEach(rule => {
+    const c = String(rule.carrera || '').trim().toUpperCase();
+    if (!c || c === CATALOG_CONFIG.WILDCARD_CARRERA || c === major) sheets.add(rule.hoja);
+  });
+  // Una regla "TODAS" puede quedar completamente tapada por reglas de la carrera (mismo rango);
+  // igual se muestra: es preferible una fila en 0 que ocultar un PE donde podría haber alumnos.
+  Object.keys(byPlan || {}).forEach(pl => { if (pl) sheets.add(pl); });
+  const ordered = Array.from(sheets).filter(Boolean).sort((a, b) => planSortKey_(a) - planSortKey_(b));
+
+  // Código del curso en cada PE. Se prefieren las filas con semestre en la carrera (o en Plan
+  // Común), para no listar variantes como "Métodos Estadísticos (HI)" que reutilizan otro código.
+  const approval = new Set((targetApprovalCodes || []).map(normalizeCode_));
+  const codesForSheet = sheet => {
+    const rows = (allCatalogRows || []).filter(r => r.__PLAN_TYPE === sheet && approval.has(normalizeCode_(r.__CODE)));
+    const withSemester = rows.filter(r => getSemesterNumberForMajor_(r, major) > 0);
+    return Array.from(new Set((withSemester.length ? withSemester : rows).map(r => normalizeCode_(r.__CODE)))).sort().join(' / ');
+  };
+
+  const out = [['DEMANDA POR PE', 'TOTAL', 'HABILITADOS', 'REPRUEBAN', 'PASAN', 'PASAN PRIMER INGRESO', 'CODIGO']];
+  ordered.forEach(sheet => {
+    const v = (byPlan && byPlan[sheet]) || {};
+    const h = v.habilitados || 0, r = v.reprueban || 0, p = v.pasan || 0, pi = v.pasanPrimerIngreso || 0;
+    out.push([planLabelForSheet_(sheet), h + r + p + pi, h, r, p, pi, codesForSheet(sheet)]);
+  });
+  const sinPe = byPlan && byPlan[''];
+  if (sinPe) {
+    const h = sinPe.habilitados || 0, r = sinPe.reprueban || 0, p = sinPe.pasan || 0, pi = sinPe.pasanPrimerIngreso || 0;
+    if (h + r + p + pi) out.push(['SIN PE', h + r + p + pi, h, r, p, pi, '']);
+  }
+  return out;
+}
+
+// Reparte un total entero en partes enteras proporcionales a `raws`, que suman exactamente
+// `total` (método del resto mayor). Si todos los raws son 0, devuelve ceros.
+function apportionToTotal_(raws, total) {
+  const sum = raws.reduce((a, b) => a + b, 0);
+  if (!sum || !total) return raws.map(() => 0);
+  const scaled = raws.map(r => r * total / sum);
+  const out = scaled.map(Math.floor);
+  let rest = total - out.reduce((a, b) => a + b, 0);
+  scaled
+    .map((v, i) => ({ i, frac: v - Math.floor(v) }))
+    .sort((a, b) => b.frac - a.frac)
+    .forEach(({ i }) => { if (rest > 0) { out[i]++; rest--; } });
+  return out;
 }
 
 // Igual que getHistoricalRateForCourse_ pero combinando varios códigos canónicos en una
