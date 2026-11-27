@@ -138,7 +138,7 @@ columnas se buscan por nombre (sin importar su posición), y algunas aceptan ali
 | `HISTORICO REPROBADOS` | `CODIGO`, y columnas `APROBADOS <período>` / `REPROBADOS <período>` (p. ej. `APROBADOS 202620`). Opcionales: `CODIGO PE OLD`, `Código Homologado PE2022`, `Curso Homologado 2016` | Para las tasas. Se usan los dos períodos más recientes anteriores al objetivo con datos; si el curso se dicta ambos semestres, los dos últimos del semestre espejo. |
 | `RAMOS INSCRITOS POR PERIODO` | `RUT`, `MATERIA`, `CURSO` (o `ASIGNATURA` con el código) | Inscripciones del período en curso. Se rotulan como `CURSANDO <período anterior al objetivo>`. |
 | `RAMOS INSCRITOS ESPEJO` | `RUT`, `MATERIA`, `CURSO`, `NRC` | Inscripciones del período espejo (objetivo − 1 año, p. ej. 202610 para 202710). |
-| `PRESUPUESTO` | `CODIGO`, `CURSO`, y una columna por período con el **número de secciones** (p. ej. `202710`) | Se suman las secciones de todos los códigos del curso (p. ej. `ICI3103` + `ICI3104`). Un curso cuyo total es 0 o vacío no genera hoja; un curso que no aparece en `PRESUPUESTO` no se excluye por eso. Un curso con secciones se considera ofertado aunque el catálogo no lo marque. Las filas con algo que no es un código (`BIC`, `CALE`) se ignoran. |
+| `PRESUPUESTO` | `CODIGO`, `CURSO`, y una columna por período con el **número de secciones** (p. ej. `202710`) | Se suman las secciones de todos los códigos del curso (p. ej. `ICI3103` + `ICI3104`). Un curso cuyo total es 0 o vacío no genera hoja; un curso que no aparece en `PRESUPUESTO` no se excluye por eso. Un curso con secciones se considera ofertado aunque el catálogo no lo marque. Las filas cuyo `CODIGO` no es un código de curso (`BIC`, `CALE`) se reconocen solo si su nombre coincide con un título del catálogo; si no, se ignoran. |
 | Hojas de catálogo (p. ej. `CATALOGO PE2026`, `CATALOGO PE2027`, `CATALOGO OLD`) | `CODIGO` (o `MATERIA` + `CURSO`), `TITULO`, `Requisitos`, `Secciones Sem 10`, `Secciones Sem 20`, una columna por especialidad (`ICI`, `IOC`, …) y `Plan Común` con el semestre | Sus nombres se definen en `CONFIGURACION CATALOGOS` o `PE VIGENTES`. También se acepta el formato de los catálogos de BBDD (encabezados en las primeras 15 filas y código partido en `MATERIA` + `CURSO`). Las casillas de secciones se marcan con `✔`, `X`, `SI` o `1`. Si un código aparece en más de una fila (p. ej. `ICI3104` como "Métodos Estadísticos" y "Métodos Estadísticos (HI)"), la hoja toma la fila que tiene semestre en la carrera. |
 | Hojas de homologación por carrera: `ICI`, `IOC`, `ICE`, `ICC`, `ICA`, `ICQ` | Fila 1: plan de cada bloque (`PE 2027`, `PE 2026`, …). Fila 2: encabezados. Desde la fila 3: códigos en las columnas A, C, E… y el nombre de la asignatura a la derecha de cada código | Varios códigos en una celda se separan con `/`. Son las mismas hojas que usa BBDD (`HOMOLOGACIONES_PE`). Opcionales, pero sin ellas no hay equivalencias entre planes. Conviene dejar solo los planes que aún tienen alumnos activos (ver [Equivalencias](#equivalencias-de-dónde-salen-y-cómo-revisarlas)). |
 
@@ -233,8 +233,9 @@ otra. Las alertas son:
   distintos (ver el ejemplo de `ICE5201` más abajo).
 - **GRUPO GRANDE**: 4 o más códigos.
 
-La columna `CANONICO` es solo la etiqueta del grupo: el primer código, en orden alfabético,
-entre los que están en el catálogo vigente.
+La columna `CANONICO` es solo la etiqueta interna del grupo: el primer código, en orden
+alfabético, entre los que están en el primer catálogo configurado (o entre todos, si ninguno
+está). No indica qué curso "manda"; el nombre de cada hoja sale del PE vigente de la carrera.
 
 ---
 
